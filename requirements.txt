@@ -35,3 +35,4 @@ accelerate>=1.1.0
 python-dotenv>=1.0
 cryptography>=42.0.0
 
+# Optional offline QC benchmark only (install separately): psutil>=5.9
