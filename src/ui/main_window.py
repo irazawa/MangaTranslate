@@ -1,4 +1,4 @@
-# Manga OCR & Typeset Tool v14.9.9.15
+# Manga OCR & Typeset Tool v14.9.9.16
 # ==============================
 # ?? Import modul bawaan Python
 # ==============================
@@ -118,7 +118,6 @@ from src.core.project_archive import (
     read_project_archive,
     record_has_cleaned_image,
     record_has_pre_inpaint_image,
-    safe_open_pil,
     serialize_typeset_records,
     strip_cleaned_state,
     strip_pre_inpaint_state,
@@ -2442,7 +2441,8 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
         
         # Gunakan setting dari checkbox jika tersedia
         gpu_cb = getattr(self, 'use_gpu_checkbox', None)
-        use_gpu = (gpu_cb.isChecked() if gpu_cb else True) and self.is_gpu_available
+        from src.core.acceleration import resolve_device
+        use_gpu = (gpu_cb.isChecked() if gpu_cb else True) and resolve_device("ocr") == "cuda"
 
         QApplication.setOverrideCursor(Qt.WaitCursor)
         self.statusBar().showMessage(f"Initializing {engine} for '{lang_code}'...")
@@ -2492,7 +2492,8 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
                 else:
                     if self.manga_ocr_reader is None:
                         from manga_ocr import MangaOcr as MO
-                        self.manga_ocr_reader = MO()
+                        from src.core.acceleration import MangaReader
+                        self.manga_ocr_reader = MangaReader(MO)
 
             elif engine == 'EasyOCR' and (self.easyocr_reader is None or self.easyocr_lang != lang_code):
                 easyocr_module = get_easyocr_module()
@@ -4777,7 +4778,8 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
                     use_gpu = self.use_gpu_checkbox.isChecked()
                 else:
                     use_gpu = bool(self.is_gpu_available)
-                if use_gpu and self.is_gpu_available:
+                from src.core.acceleration import resolve_device
+                if use_gpu and resolve_device("detection") == "cuda":
                     providers.insert(0, 'CUDAExecutionProvider')
                 model_info['instance'] = onnxruntime.InferenceSession(model_info['path'], providers=providers)
             except Exception as e: print(f"Error loading ONNX model: {e}"); return None
@@ -4834,8 +4836,8 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
                 use_gpu = self.use_gpu_checkbox.isChecked()
             else:
                 use_gpu = bool(self.is_gpu_available)
-            device = "cuda" if use_gpu and self.is_gpu_available else "cpu"
-            results = model(full_cv_image, verbose=False, device=device)
+            from src.core.acceleration import predict_yolo
+            results = predict_yolo(model, full_cv_image, use_gpu)
             if not results: return None
 
             result = results[0]
@@ -8121,6 +8123,7 @@ class FullPageTranslateWorker(QThread):
         self.target_key = target_key if target_key is not None else image_path
         self.pdf_page = pdf_page
         self._page_pil = page_pil
+        self._layout_future = None
         self._chapter = None
         self._chapter_index = 0
         self._short = {}
@@ -8419,7 +8422,7 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
                         detected_by_model = True
                     except Exception as det_err:
                         print(f"Deteksi RF-DETR gagal, fallback ke metode lama: {det_err}")
-                if not detected_by_model:
+                if not detected_by_model and not self._is_cancelled:
                     self.progress.emit(10, "Mendeteksi balon teks (morfologi)...")
                     if ocr_engine in ('AI_OCR', 'MOFRL-GPT'):
                         # Engine AI OCR: gabungkan kontur morfologi jadi blok bacaan dulu,
@@ -8550,10 +8553,6 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
                 return
 
             if created_areas:
-                if self._chapter is not None:
-                    self._chapter._wait_turn(self._chapter_index)
-                if self._is_cancelled:
-                    return
                 self._qc_page(created_areas, cv_image)
                 for payload in created_areas:
                     payload['page_width'] = pil_image.width
@@ -8748,7 +8747,12 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
     def _ocr_blocks_rfdetr(self, cv_image, ocr_engine, ocr_items):
         """Deteksi teks via model RF-DETR layout (koharu) lalu OCR paralel per blok."""
         h, w = cv_image.shape[:2]
-        regions = detect_layout_regions(cv_image)
+        if self._layout_future is None:
+            regions = detect_layout_regions(cv_image)
+        else:
+            regions = self._layout_future.result()
+            if self._is_cancelled:
+                return
         self._rfdetr_bubbles = [
             QRect(r['xyxy'][0], r['xyxy'][1], r['xyxy'][2] - r['xyxy'][0], r['xyxy'][3] - r['xyxy'][1])
             for r in regions if r['class'] == 'bubble'
@@ -9040,10 +9044,8 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
         """
         if not texts:
             return []
-        if self._chapter is not None:
-            self._chapter._wait_turn(self._chapter_index)
-            if self._is_cancelled:
-                return []
+        if self._is_cancelled:
+            return []
         ai_model_cfg = self.settings.get('ai_model') or (None, None)
         provider, model_name = ai_model_cfg
         target_lang = self.settings.get('target_lang', 'Indonesian')
@@ -9782,14 +9784,7 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
         return mask
 
 class BatchFullPageWorker(QThread):
-    """Proses full-page translation untuk banyak halaman dengan pipeline multi-worker.
-
-    Pembagian tugas antar worker halaman: saat Halaman A sedang menjalankan OCR
-    paralel + Translate API + Inpainting, worker Halaman B sudah mulai mendeteksi
-    layout (RF-DETR) pada halaman berikutnya sehingga CPU/GPU dan jaringan tidak
-    saling menunggu. Hasil tiap halaman langsung dikirim ke GUI thread via
-    page_finished untuk ditulis ke all_typeset_data.
-    """
+    """Prefetch RGB and local layouts, keeping OCR and translation in chapter order."""
 
     page_started = pyqtSignal(int, int, str)               # idx (1-based), total, nama file
     page_step = pyqtSignal(int, str)                       # pct, langkah (relay inner.progress)
@@ -9805,34 +9800,20 @@ class BatchFullPageWorker(QThread):
         self.settings = settings
         self.use_ai_vision = use_ai_vision
         self._is_cancelled = False
-        self._active_workers = []
         self._workers_lock = threading.Lock()
-        self._stats_lock = threading.Lock()
+        self.inner = None
+        self._performance = dict(SETTINGS.get("performance") or {})
+        # Snapshot UI-owned project state before the batch thread starts.
+        already_done = getattr(main_app, "_is_page_already_typeset", None)
+        self._skip = {i for i, path in enumerate(self.image_paths) if already_done and already_done(path)}
         self._dialogue = {}
         self._terms = ChapterTerms(SETTINGS.get('glossary'))
-        self._turn = threading.Condition()
-        self._pending = set()
-        self.inner = FullPageTranslateWorker(
-            main_app,
-            self.image_paths[0] if self.image_paths else '',
-            settings,
-            use_ai_vision,
-        )
 
     def cancel(self):
-        self._is_cancelled = True
-        self.inner._is_cancelled = True
-        with self._turn:
-            self._turn.notify_all()
         with self._workers_lock:
-            for w in list(self._active_workers):
-                w._is_cancelled = True
-
-    @staticmethod
-    def _png_to_b64(pil_image):
-        buf = io.BytesIO()
-        pil_image.convert('RGB').save(buf, format='PNG')
-        return base64.b64encode(buf.getvalue()).decode('ascii')
+            self._is_cancelled = True
+            if self.inner is not None:
+                self.inner.cancel()
 
     def seed_dialogue(self, pairs):
         self._dialogue[-1] = pairs
@@ -9842,55 +9823,46 @@ class BatchFullPageWorker(QThread):
     def _previous_dialogue(self, idx):
         remaining_chars = 2500
         pairs = []
-        with self._stats_lock:
-            for i in reversed(range(max(-1, idx - 6), idx)):
-                for src, tr in reversed(self._dialogue.get(i, ())):
-                    remaining_chars -= len(src) + len(tr) + 10
-                    if remaining_chars < 0 or len(pairs) >= 40:
-                        return pairs[::-1]
-                    pairs.append((src, tr))
+        for i in reversed(range(max(-1, idx - 6), idx)):
+            for src, tr in reversed(self._dialogue.get(i, ())):
+                remaining_chars -= len(src) + len(tr) + 10
+                if remaining_chars < 0 or len(pairs) >= 40:
+                    return pairs[::-1]
+                pairs.append((src, tr))
         return pairs[::-1]
 
     def _finish_dialogue(self, idx, texts, translations):
         pairs = [(src, tr) for src, tr in zip(texts, translations)
                  if src and tr and not tr.startswith("[TRANSLATION ERROR")
                  and len(src) <= 160 and len(tr) <= 240]
-        with self._stats_lock:
-            self._dialogue[idx] = pairs[-40:]
-            for old in list(self._dialogue):
-                if old < idx - 6:
-                    del self._dialogue[old]
+        self._dialogue[idx] = pairs[-40:]
+        for old in list(self._dialogue):
+            if old < idx - 6:
+                del self._dialogue[old]
 
-    def _wait_turn(self, idx):
-        with self._turn:
-            self._turn.wait_for(lambda: self._is_cancelled or not self._pending or min(self._pending) >= idx)
+    @staticmethod
+    def _detect_layout(image):
+        return detect_layout_regions(cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR))
 
-    def _ordered_page(self, idx, total, path):
-        try:
-            return self._process_one_page(idx, total, path)
-        finally:
-            # A skipped or failed page must never block its successor.
-            with self._turn:
-                self._pending.discard(idx)
-                self._turn.notify_all()
-
-    def _process_one_page(self, idx, total, path):
-        """Jalankan pipeline satu halaman di dalam worker pool batch."""
+    def _process_one_page(self, idx, total, path, decoded, regions):
         if self._is_cancelled:
             return ('cancelled', path, [], None, None)
-        if hasattr(self.main_app, '_is_page_already_typeset') and self.main_app._is_page_already_typeset(path):
+        if decoded is None:
             return ('skipped', path, [], None, None)
 
         page_name = os.path.basename(path)
         self.page_started.emit(idx + 1, total, page_name)
+        original = decoded.result()
         worker = FullPageTranslateWorker(
             self.main_app,
             path,
             self.settings,
             self.use_ai_vision,
+            page_pil=original,
         )
         worker._chapter = self
         worker._chapter_index = idx
+        worker._layout_future = regions
         worker.progress.connect(
             lambda pct, msg, name=page_name: self.page_step.emit(pct, f"[{name}] {msg}"),
             Qt.DirectConnection,
@@ -9898,28 +9870,23 @@ class BatchFullPageWorker(QThread):
         with self._workers_lock:
             if self._is_cancelled:
                 return ('cancelled', path, [], None, None)
-            self._active_workers.append(worker)
+            self.inner = worker
 
         try:
             worker.run()
-        except Exception as exc:
-            worker.last_error = str(exc)
         finally:
             with self._workers_lock:
-                if worker in self._active_workers:
-                    self._active_workers.remove(worker)
+                self.inner = None
 
+        if self._is_cancelled:
+            return ('cancelled', path, [], None, None)
         if worker.last_error is not None:
             return ('failed', path, [], None, None)
 
         created_areas = list(worker.last_created_areas or [])
         cleaned_state = None
         if worker.cleaned_image_pil is not None:
-            try:
-                orig_pil = safe_open_pil(path)
-            except Exception:
-                orig_pil = None
-            cleaned_state = encode_cleaned_state(worker.cleaned_image_pil, orig_pil=orig_pil)
+            cleaned_state = encode_cleaned_state(worker.cleaned_image_pil, orig_pil=original)
 
         if not created_areas:
             return ('skipped', path, [], None, None)
@@ -9927,38 +9894,31 @@ class BatchFullPageWorker(QThread):
         return ('done', path, created_areas, cleaned_state, None)
 
     def run(self):
-        from concurrent.futures import ThreadPoolExecutor, as_completed
+        from src.core.page_pipeline import prefetch_pages
+
         done = skipped = failed = 0
         total = len(self.image_paths)
-        if total == 0:
-            self.batch_finished.emit(0, 0, 0)
-            return
-
-        # 2 worker halaman paralel memungkinkan overlap: saat halaman 1 sedang
-        # OCR paralel + Translate API + Inpaint, halaman 2 sudah jalan deteksi RF-DETR.
-        max_page_workers = min(2, total)
-        self._pending = set(range(total))
-        with ThreadPoolExecutor(max_workers=max_page_workers) as pool:
-            futures = [
-                pool.submit(self._ordered_page, idx, total, path)
-                for idx, path in enumerate(self.image_paths)
-            ]
-            for fut in as_completed(futures):
-                try:
-                    outcome, path, created_areas, cleaned_b64, pre_b64 = fut.result()
-                except Exception as exc:
-                    print(f"Batch page worker error: {exc}")
-                    outcome, path, created_areas, cleaned_b64, pre_b64 = ('failed', '', [], None, None)
-                if outcome == 'cancelled':
-                    continue
-                with self._stats_lock:
-                    if outcome == 'done':
-                        self.page_finished.emit(path, created_areas, cleaned_b64, pre_b64)
-                        done += 1
-                    elif outcome == 'skipped':
-                        skipped += 1
-                    else:
-                        failed += 1
-                    self.stats_updated.emit(done, skipped, failed)
-
+        pages = prefetch_pages(
+            self.image_paths, self._performance, lambda: self._is_cancelled, self._skip,
+            detect=None if self.use_ai_vision else self._detect_layout,
+        )
+        for idx, decoded, regions in pages:
+            path = self.image_paths[idx]
+            try:
+                outcome, _, areas, cleaned, pre = self._process_one_page(idx, total, path, decoded, regions)
+            except Exception as exc:
+                print(f"Batch page worker error ({path}): {exc}")
+                outcome = 'failed'
+            finally:
+                del decoded, regions
+            if self._is_cancelled:
+                continue
+            if outcome == 'done':
+                self.page_finished.emit(path, areas, cleaned, pre)
+                done += 1
+            elif outcome == 'skipped':
+                skipped += 1
+            else:
+                failed += 1
+            self.stats_updated.emit(done, skipped, failed)
         self.batch_finished.emit(done, skipped, failed)

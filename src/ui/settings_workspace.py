@@ -36,6 +36,7 @@ from src.ui.unified_help_dialog import UnifiedHelpDialog
 
 
 APP_SETTINGS_KEYS = {
+    "performance",
     "general",
     "cleanup",
     "appearance",

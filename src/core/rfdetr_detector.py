@@ -20,10 +20,12 @@ import warnings
 import cv2
 from PIL import Image
 
+from src.core import acceleration
 from src.core.config import ROOT_DIR
 
 MODEL_DIR_NAME = "mayocreamkoharu-layout-rfdetr-seg-2xl-1152"
 MODEL_WEIGHTS = os.path.join(ROOT_DIR, "src", "models", MODEL_DIR_NAME, "model.safetensors")
+MODEL_ONNX = os.path.splitext(MODEL_WEIGHTS)[0] + ".onnx"
 MODEL_RESOLUTION = 1152
 CLASS_NAMES = ["text", "onomatopoeia", "bubble", "panel"]
 # Threshold rekomendasi dari inference_config.json checkpoint.
@@ -35,17 +37,36 @@ PREDICT_THRESHOLD = 0.20
 _lock = threading.Lock()
 _infer_lock = threading.Lock()
 _model = None
+_model_device = None
+_dml_forward = None
 
 
 def is_model_available():
     return os.path.exists(MODEL_WEIGHTS)
 
 
-def _get_model():
+def _directml_predictor():
+    import torch
+
+    if not os.path.isfile(MODEL_ONNX) or os.path.getmtime(MODEL_ONNX) < os.path.getmtime(MODEL_WEIGHTS):
+        raise FileNotFoundError("Run python -m rust_core.export_rfdetr to refresh " + MODEL_ONNX)
+    session = acceleration.directml_session(MODEL_ONNX)
+
+    def forward(batch):
+        boxes, logits = session.run(["boxes", "logits"], {"images": batch.numpy()})
+        return torch.from_numpy(boxes), torch.from_numpy(logits)
+
+    return forward
+
+
+def _get_model(device="cpu"):
     """Load model sekali secara lazy; aman dipanggil dari worker thread."""
-    global _model
+    global _model, _model_device
     with _lock:
-        if _model is None:
+        # DirectML only replaces the forward pass. Keep RF-DETR transforms and postprocess on CPU.
+        torch_device = "cuda" if device == "cuda" else "cpu"
+        if _model is None or _model_device != torch_device:
+            _model = None
             if not is_model_available():
                 raise FileNotFoundError(f"Model RF-DETR tidak ditemukan: {MODEL_WEIGHTS}")
             import torch
@@ -53,7 +74,7 @@ def _get_model():
             from rfdetr.config import PretrainWeightsCompatibilityWarning
             from safetensors.torch import load_file
 
-            if not torch.cuda.is_available():
+            if torch_device == "cpu":
                 try:
                     torch.set_num_threads(max(4, os.cpu_count() or 4))
                 except Exception:
@@ -62,6 +83,7 @@ def _get_model():
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", PretrainWeightsCompatibilityWarning)
                 model = RFDETRSeg2XLarge(
+                    device=torch_device,
                     pretrain_weights=None,
                     resolution=MODEL_RESOLUTION,
                     num_select=160,
@@ -91,10 +113,34 @@ def _get_model():
             except Exception:
                 pass
             _model = model
-    return _model
+            _model_device = torch_device
+        return _model
 
 
-def detect_layout_regions(cv_image):
+def _predict(image, device):
+    global _dml_forward
+    if device != "directml":
+        _dml_forward = None
+    model = _get_model(device)
+    original = model.model.inference_model
+    if device == "directml":
+        if not model._is_optimized_for_inference:
+            raise RuntimeError("RF-DETR export mode unavailable")
+        if _dml_forward is None:
+            _dml_forward = _directml_predictor()
+        model.model.inference_model = _dml_forward
+    try:
+        return model.predict(
+            image,
+            threshold=PREDICT_THRESHOLD,
+            shape=(MODEL_RESOLUTION, MODEL_RESOLUTION),
+            include_source_image=False,
+        )
+    finally:
+        model.model.inference_model = original
+
+
+def detect_layout_regions(cv_image, *, on_device=None):
     """Deteksi elemen layout halaman manga (ndarray BGR).
 
     Mengembalikan list dict `{'xyxy': (x1, y1, x2, y2), 'class': str, 'score': float}`
@@ -102,17 +148,23 @@ def detect_layout_regions(cv_image):
     per kelasnya. Raise exception bila model/dependency tidak tersedia —
     pemanggil yang memutuskan fallback.
     """
-    model = _get_model()
     import torch
     rgb = cv2.cvtColor(cv_image, cv2.COLOR_BGR2RGB)
     pil_rgb = Image.fromarray(rgb)
+    device = acceleration.resolve_device("detection")
     with _infer_lock, torch.inference_mode():
-        detections = model.predict(
-            pil_rgb,
-            threshold=PREDICT_THRESHOLD,
-            shape=(MODEL_RESOLUTION, MODEL_RESOLUTION),
-            include_source_image=False,
-        )
+        if device == "cpu":
+            detections = _predict(pil_rgb, device)
+        else:
+            try:
+                with acceleration.gpu_slot():
+                    detections = _predict(pil_rgb, device)
+            except Exception as exc:
+                acceleration.report_fallback("detection", exc)
+                device = "cpu"
+                detections = _predict(pil_rgb, device)
+    if on_device is not None:
+        on_device(device)
     regions = []
     for xyxy, class_id, confidence in zip(detections.xyxy, detections.class_id, detections.confidence):
         class_idx = int(class_id)

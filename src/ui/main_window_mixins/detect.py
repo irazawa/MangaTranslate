@@ -666,10 +666,10 @@ class DetectMixin:
 
             gpu_cb = getattr(self, 'use_gpu_checkbox', None)
             use_gpu = (gpu_cb.isChecked() if gpu_cb else True) and self.is_gpu_available
-            device = "cuda" if use_gpu else "cpu"
+            from src.core.acceleration import predict_yolo
             
             model = YOLO(model_path)
-            results = model(cv_img, verbose=False, device=device)
+            results = predict_yolo(model, cv_img, use_gpu)
             
             detected_rects = []
             if results and results[0].boxes is not None:

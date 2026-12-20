@@ -683,17 +683,17 @@ class InpaintEngineManager:
         with self._lock:
             return self._loaded_key
 
-    def resolve_device(self, requested: str = "auto") -> str:
+    def resolve_device(self, requested: str = "auto", engine_id: str = "big_lama") -> str:
+        from src.core.acceleration import resolve_device
         req = str(requested or "auto").strip().lower()
-        try:
-            import torch
-        except Exception:
-            return "cpu"
         if req == "cpu":
             return "cpu"
-        if req == "cuda":
-            return "cuda" if torch.cuda.is_available() else "cpu"
-        return "cuda" if torch.cuda.is_available() else "cpu"
+        chosen = resolve_device("inpaint")
+        if req in ("cuda", "directml") and req != chosen:
+            return "cpu"
+        if chosen == "directml" and engine_id != "migan":
+            return "cpu"
+        return chosen
 
     def unload_loaded_model(self) -> None:
         """Unload currently cached model weights and release CPU/CUDA memory."""
@@ -767,9 +767,19 @@ class InpaintEngineManager:
                 paths = download_engine_models("migan", progress_cb=progress_cb, check_cancel=check_cancel)
             if progress_cb:
                 progress_cb(4, f"Memuat {spec.short_label} ke {device.upper()}...")
-            model = torch.jit.load(paths["migan_traced.pt"], map_location=device)
-            model.eval()
-            payload = {"model": model}
+            if device == "directml":
+                from src.core.acceleration import current_export, directml_session
+                if not current_export(paths["migan_traced.pt"]):
+                    raise RuntimeError("Refresh MI-GAN with python -m rust_core.export_migan")
+                onnx_path = os.path.splitext(paths["migan_traced.pt"])[0] + ".onnx"
+                try:
+                    payload = {"session": directml_session(onnx_path)}
+                except Exception as exc:
+                    raise RuntimeError(f"MI-GAN DirectML initialization: {exc}") from exc
+            else:
+                model = torch.jit.load(paths["migan_traced.pt"], map_location=device)
+                model.eval()
+                payload = {"model": model}
         elif spec.id == "sd_inpaint":
             if not is_sd_model_cached(sd_repo_id) and not auto_download:
                 raise FileNotFoundError(
@@ -905,17 +915,25 @@ class InpaintEngineManager:
         img_f = img_f.transpose(2, 0, 1)
         msk_f = (sq_msk > 120).astype(np.float32)[None, None, :, :]
 
-        with torch.inference_mode():
-            img_t = torch.from_numpy(np.ascontiguousarray(img_f)).unsqueeze(0).to(device)
-            msk_t = torch.from_numpy(np.ascontiguousarray(msk_f)).to(device)
-            erased_t = img_t * (1.0 - msk_t)
-            model_in = torch.cat([0.5 - msk_t, erased_t], dim=1)
-            out_t = payload["model"](model_in)
-            if isinstance(out_t, (tuple, list)):
-                out_t = out_t[0]
-            out_np = np.clip(
-                (out_t[0].permute(1, 2, 0).detach().cpu().numpy() * 0.5 + 0.5), 0.0, 1.0
-            ) * 255.0
+        if device == "directml":
+            session = payload["session"]
+            model_in = np.concatenate([0.5 - msk_f, img_f[None] * (1.0 - msk_f)], axis=1)
+            try:
+                result = session.run(None, {session.get_inputs()[0].name: model_in})[0]
+            except Exception as exc:
+                raise RuntimeError(f"MI-GAN DirectML inference: {exc}") from exc
+            output = result[0].transpose(1, 2, 0)
+        else:
+            with torch.inference_mode():
+                img_t = torch.from_numpy(np.ascontiguousarray(img_f)).unsqueeze(0).to(device)
+                msk_t = torch.from_numpy(np.ascontiguousarray(msk_f)).to(device)
+                erased_t = img_t * (1.0 - msk_t)
+                model_in = torch.cat([0.5 - msk_t, erased_t], dim=1)
+                out_t = payload["model"](model_in)
+                if isinstance(out_t, (tuple, list)):
+                    out_t = out_t[0]
+                output = out_t[0].permute(1, 2, 0).detach().cpu().numpy()
+        out_np = np.clip(output * 0.5 + 0.5, 0.0, 1.0) * 255.0
 
         out_cropped = out_np[:rh, :rw, :].astype(np.uint8)
         if (rh, rw) != (orig_h, orig_w):
@@ -1111,8 +1129,10 @@ class InpaintEngineManager:
                 progress_cb(100, "Inpaint IOPaint server selesai.")
             return res
 
-        resolved_device = self.resolve_device(device)
-        with self._lock:
+        from src.core.acceleration import gpu_slot, report_fallback
+        resolved_device = self.resolve_device(device, norm_id)
+
+        def run_local(resolved_device):
             payload = self._ensure_loaded(
                 norm_id,
                 resolved_device,
@@ -1168,6 +1188,20 @@ class InpaintEngineManager:
             if progress_cb:
                 progress_cb(100, f"Inpaint {spec.short_label} selesai.")
             return Image.fromarray(out_rgb)
+
+        with self._lock:
+            if resolved_device != "cpu":
+                with gpu_slot():
+                    if check_cancel and check_cancel():
+                        raise RuntimeError("Inpainting dibatalkan oleh pengguna.")
+                    try:
+                        return run_local(resolved_device)
+                    except (RuntimeError, OSError, ImportError, ValueError, MemoryError) as exc:
+                        if (check_cancel and check_cancel()) or isinstance(exc, FileNotFoundError) and resolved_device != "directml":
+                            raise
+                        report_fallback("inpaint", exc)
+                        self.unload_loaded_model()
+            return run_local("cpu")
 
 
 _INPAINT_MANAGER_SINGLETON: Optional[InpaintEngineManager] = None

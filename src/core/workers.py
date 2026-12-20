@@ -1,4 +1,4 @@
-# Manga OCR & Typeset Tool v14.9.9.3
+# Manga OCR & Typeset Tool v14.9.9.16
 # ==============================
 # ?? Import modul bawaan Python (hanya yang digunakan di workers)
 # ==============================
@@ -734,7 +734,9 @@ def _resolve_batch_save_workers(max_workers):
                 return parsed
         except ValueError:
             pass
-    return min(4, os.cpu_count() or 2)
+    from src.core.config import SETTINGS
+    from src.core.page_pipeline import worker_count
+    return worker_count(SETTINGS.get("performance", {}), 8)
 
 
 class BatchSaveWorker(QObject):

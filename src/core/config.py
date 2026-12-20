@@ -1,4 +1,4 @@
-# Manga OCR & Typeset Tool v14.9.9.3
+# Manga OCR & Typeset Tool v14.9.9.16
 # ==============================
 # ?? Import modul bawaan Python
 # ==============================
@@ -109,6 +109,17 @@ LOCAL_TRANSLATE_PROVIDERS = {
 }
 
 
+PERFORMANCE_DEFAULTS = {
+    "compute_device": "auto",
+    "gpu_detection": True,
+    "gpu_inpaint": True,
+    "gpu_ocr": True,
+    "performance_mode": "balanced",
+    "cpu_workers": 0,
+    "vram_limit_percent": 75,
+}
+
+
 def default_settings() -> dict:
     if sys.platform.startswith('win'):
         default_tess = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
@@ -117,6 +128,7 @@ def default_settings() -> dict:
     else:
         default_tess = "/usr/bin/tesseract"
     return {
+        "performance": PERFORMANCE_DEFAULTS.copy(),
         "general": {
             "save_format": "PNG",  # PNG, WEBP, JPG
             "save_quality": 95
@@ -351,6 +363,10 @@ def load_or_create_settings(path: str = SETTINGS_PATH) -> dict:
         merged = base
         if isinstance(data, dict):
             merged.update(data)
+        performance = merged.get("performance")
+        merged["performance"] = {
+            **PERFORMANCE_DEFAULTS, **(performance if isinstance(performance, dict) else {})
+        }
         # Ensure providers exist
         merged.setdefault('apis', base['apis'])
         for p in base['apis'].keys():

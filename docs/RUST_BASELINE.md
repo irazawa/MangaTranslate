@@ -141,3 +141,52 @@ venv\Scripts\python.exe benchmarks\compare_qc.py benchmarks\qc_python.json "$env
 ```
 
 Perintah akan keluar dengan kode gagal dan menyebut halaman serta kolom yang berubah. Untuk membandingkan beberapa percobaan, tambahkan jalur results.json lain di akhir perintah.
+
+## Batch 5 — Pemrosesan paralel dan GPU lokal
+
+Versi eksperimen 14.9.9.16 memakai ekstensi Rust 0.4.0 dari Batch 4. Penjadwalan berjalan di Python dan inferensi melalui PyTorch atau ONNX Runtime. Pengaturan ada di Settings → Performance. Simpan sebelum menjalankan Test hardware atau Run benchmark. Mulai ulang aplikasi setelah mengubah pilihan perangkat untuk pembaca OCR yang sudah dimuat.
+
+| Pilihan | RF-DETR dan MI-GAN | Big-LaMa dan Manga-OCR |
+| --- | --- | --- |
+| Auto | CUDA jika tersedia, lalu CPU | CUDA jika tersedia, lalu CPU |
+| CPU | CPU | CPU |
+| CUDA | PyTorch CUDA, kembali ke CPU saat gagal | PyTorch CUDA, kembali ke CPU saat gagal |
+| DirectML | ONNX lokal yang kompatibel, lalu CPU | CPU |
+
+DirectML bersifat opt-in karena batas deteksi dapat berubah. Tidak ada penggantian otomatis Big-LaMa menjadi MI-GAN. Untuk menguji Radeon, pilih DirectML, izinkan Detection dan Inpaint, lalu simpan. Untuk akselerasi inpaint pilih MI-GAN dan perangkat inpaint Otomatis. Memilih CPU di pengaturan pembersihan tetap memaksa CPU. Ambang VRAM CUDA adalah pemeriksaan sebelum memulai tugas dan tidak menjamin batas alokasi. GPU lokal tidak mempercepat permintaan OpenRouter.
+
+### Pemasangan dan uji Windows
+
+Pada worktree pengembangan ini runtime DirectML sudah terpasang di venv lokal. Dua ekspor ONNX berada di src/models dan tidak masuk Git. Untuk mesin lain gunakan venv Windows x64 terpisah dengan dependensi aplikasi, bobot lokal tepercaya, dan satu distribusi ONNX Runtime. Hindari memasang paket CPU, GPU dan DirectML ke direktori site-packages yang sama. Jalankan dari root proyek. Ekspor ulang setelah mengganti bobot.
+
+```powershell
+venv\Scripts\python.exe -m pip install onnxruntime-directml==1.24.4 onnx==1.22.0
+venv\Scripts\python.exe -m rust_core.export_rfdetr
+venv\Scripts\python.exe -m rust_core.export_migan
+venv\Scripts\python.exe main.py
+```
+
+Untuk RTX, gunakan lingkungan PyTorch dengan CUDA yang sesuai driver. Jalur CUDA tidak memerlukan kedua ekspor ONNX. Ketersediaan CUDA dan kegagalan alokasi diuji dengan simulasi di PC Radeon ini. Belum ada pengukuran hardware NVIDIA.
+
+Test hardware menampilkan adapter, perangkat pilihan dan status berkas ONNX. Run benchmark mengukur RF-DETR pada halaman sintetis lokal setelah satu pemanasan, median tiga pengulangan termasuk persiapan dan postprocessing. Nama perangkat menunjukkan jalur yang benar-benar dipakai, termasuk saat beralih ke CPU. Tidak ada panggilan API. Jalankan saat tidak memproses bab lain.
+
+### Antrean dan pembatalan
+
+Eco memproses satu halaman tanpa menyiapkan halaman berikutnya. Balanced menampung hingga dua halaman, Performance hingga empat, Custom membatasi pekerja ekspor hingga delapan. Persiapan bab dibatasi empat halaman termasuk halaman aktif dan jumlah inti CPU. MANGATRANSLATE_BATCH_SAVE_WORKERS yang diberikan secara eksplisit tetap mengesampingkan pengaturan ekspor. Satu pekerja layout dapat mendeteksi halaman berikutnya saat OCR halaman sebelumnya berjalan. Jalur AI Vision tidak memulai deteksi lokal. Konteks, terjemahan, QC dan pengiriman hasil mengikuti urutan bab. Antrean GPU memakai kunci bersama untuk RF-DETR, MI-GAN, model inpaint lokal, Manga-OCR dan prediksi YOLO CUDA. Pembatalan menghentikan pekerjaan tertunda. Inferensi yang telanjur berjalan dapat membutuhkan waktu sampai selesai.
+
+### Pengamatan di Radeon RX 6600
+
+- CPU dan DirectML menghasilkan 159 area pada sepuluh halaman, jumlah sama per halaman. Seluruh batas kotak teks cocok dalam toleransi 3 piksel. Batas panel bergeser hingga 46 piksel pada 005 dan 12 piksel pada 009. Periksa panel sebelum mengaktifkan DirectML untuk satu bab.
+- MI-GAN diuji dengan mask persegi sintetis pada 005 dan 008. Area di luar mask identik. Selisih maksimum di dalam mask adalah 1 tingkat warna. Pengukuran kedua per halaman sekitar 73 ms DirectML dan 1,10–1,31 detik CPU. Ini waktu satu area uji, bukan seluruh halaman.
+- Ekspor Big-LaMa lokal ke ONNX opset 17 berhenti pada aten::fft_rfftn. Big-LaMa tetap tersedia melalui PyTorch. Hasil benchmark sintetis RF-DETR melalui panel sekitar 672 ms per halaman di DirectML.
+- Uji pemutaran ulang memakai teks serta latar arsip yang telah tersimpan. Sepuluh WebP cocok dengan QC_auto. Selisih acuan lama pada 001 dan 004 tetap ada. Uji ini tidak membuktikan bahwa inferensi GPU akan menghasilkan ekspor yang identik.
+
+```powershell
+$env:QT_QPA_PLATFORM = "offscreen"
+$env:HF_HUB_OFFLINE = "1"
+$env:TEST_MIGAN_DML = "1"
+$env:TEST_RFDETR_DML = "1"
+venv\Scripts\python.exe -m pytest rust_core/test_acceleration.py rust_core/test_pipeline.py rust_core/test_performance_ui.py rust_core/test_rfdetr_gpu.py -q
+```
+
+Untuk kembali ke CPU pilih CPU di Performance. Untuk kembali ke perilaku sebelum perubahan antrean, gunakan checkpoint/batch-4 di worktree yang terpisah. MANGATRANSLATE_DISABLE_RUST mematikan ekstensi Rust saja. Pengaturan GPU independen.

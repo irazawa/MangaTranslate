@@ -47,6 +47,13 @@ class SettingsText:
             "subtitle": "Set project safety, output defaults, and the presets used by new work.",
         },
         {
+            "key": "performance",
+            "label": "Performance",
+            "description": "GPU and CPU workers",
+            "title": "Performance",
+            "subtitle": "Choose a device for local models. Restart the app to apply changes to loaded OCR readers.",
+        },
+        {
             "key": "cleanup",
             "label": "Cleanup & Inpaint",
             "description": "Engine AI & pembersihan",
@@ -113,6 +120,7 @@ class SettingsWorkspaceText:
             "App Settings",
             [
                 ("general", "General", "Export, autosave, presets", "settings"),
+                ("performance", "Performance", "GPU and CPU workers", "cpu"),
                 ("cleanup", "Cleanup & Inpaint", "Engine AI & pembersihan", "paintbrush"),
                 ("appearance", "Appearance", "Theme, fonts, motion", "palette"),
                 ("translation", "Translation", "Local/cloud models", "languages"),
@@ -131,6 +139,29 @@ class SettingsWorkspaceText:
             ],
         ),
     ]
+
+
+class PerformanceText:
+    DEVICE = "Compute device"
+    DEVICE_HINT = "Auto uses CUDA or CPU. Select DirectML for experimental RF-DETR and MI-GAN with ONNX models. Big-LaMa and Manga-OCR use CUDA or CPU."
+    DEVICES = (("Auto", "auto"), ("CPU", "cpu"), ("CUDA", "cuda"), ("DirectML", "directml"))
+    GPU = "Allow GPU"
+    GPU_HINT = "One GPU worker at a time."
+    TASKS = (("Detection", "gpu_detection"), ("Inpaint", "gpu_inpaint"), ("OCR", "gpu_ocr"))
+    VRAM = "CUDA VRAM threshold"
+    VRAM_HINT = "A soft target for CUDA. Actual usage may exceed it."
+    MODE = "Performance mode"
+    MODES = (("Eco", "eco"), ("Balanced", "balanced"), ("Performance", "performance"), ("Custom", "custom"))
+    MODE_HINT = "Eco uses one CPU worker. Balanced uses up to two and Performance up to four."
+    WORKERS = "CPU workers"
+    WORKERS_HINT = "Choose Custom to adjust this value. Auto uses up to four workers."
+    AUTO = "Auto"
+    TEST = "Test hardware"
+    BENCHMARK = "Run benchmark"
+    BENCHMARK_HINT = "Local RF-DETR on a synthetic page using saved settings. Median of 3 runs after warmup."
+    TEST_HINT = "Check available hardware and device choices for the saved settings."
+    CHECKING = "Checking hardware…"
+    FAILED = "Hardware check failed. {error}"
 
 
 class AppearanceText:
@@ -469,8 +500,11 @@ class InpaintText:
     BRUSH_CANCELLING = "Membatalkan proses inpainting..."
     BRUSH_CANCELLED = "Proses inpainting dibatalkan."
     JOB_STATUS_STARTED = "Menjalankan inpainting..."
-    HARDWARE_CUDA_FMT = "GPU NVIDIA CUDA terdeteksi ({name}) — model Built-in berjalan cepat di GPU."
-    HARDWARE_CPU_ONLY = "Mode CPU — Big-LaMa, Manga Inpaintor, dan MI-GAN berjalan optimal dengan ROI crop cepat."
+    DEVICE_AUTO = "Otomatis (CUDA / DirectML)"
+    DEVICE_HINT = "Otomatis mengikuti Performance. Big-LaMa mendukung CUDA atau CPU. MI-GAN juga mendukung DirectML eksperimental."
+    HARDWARE_CUDA_FMT = "CUDA terdeteksi ({name}). Periksa perangkat aktif di Performance."
+    HARDWARE_CHECK = "Buka Performance untuk menguji dukungan CUDA dan DirectML."
+    DEVICE_PREFERENCE = "Preferensi perangkat"
     WORKSPACE_ENGINE_LABEL = "Inpaint Model (Full & Brush):"
     WORKSPACE_FULL_ENGINE_LABEL = WORKSPACE_ENGINE_LABEL
     WORKSPACE_BRUSH_ENGINE_LABEL = WORKSPACE_ENGINE_LABEL

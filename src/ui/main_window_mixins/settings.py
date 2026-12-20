@@ -393,7 +393,13 @@ class SettingsMixin:
     def _refresh_inpaint_summary_badges(self):
         cleanup_cfg = SETTINGS.get('cleanup', {}) if isinstance(SETTINGS.get('cleanup'), dict) else {}
         unified_eid = resolve_inpaint_engine_id(cleanup_cfg)
-        hw_label = "GPU CUDA" if getattr(self, 'is_gpu_available', False) else "CPU"
+        performance = SETTINGS.get("performance", {})
+        device = cleanup_cfg.get("inpaint_device", "auto")
+        if device == "auto":
+            device = performance.get("compute_device", "auto")
+        if not performance.get("gpu_inpaint", True):
+            device = "cpu"
+        hw_label = {"directml": "DirectML", "auto": "Auto"}.get(device, str(device).upper())
         option_cache: dict = {}
 
         self._refresh_all_inpaint_engine_combos(option_cache=option_cache)
@@ -408,7 +414,7 @@ class SettingsMixin:
         if summary_lbl is not None:
             summary_lbl.setText(
                 f"Full & Brush: {spec_obj.short_label} ({badge})\n"
-                f"Mode Hardware: {hw_label}"
+                f"{InpaintText.DEVICE_PREFERENCE}: {hw_label}"
             )
 
         needs_dl = bool(spec_obj.needs_download and not is_ready_flag)

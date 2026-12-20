@@ -1,4 +1,4 @@
-# Manga OCR & Typeset Tool v14.9.9.3
+# Manga OCR & Typeset Tool v14.9.9.16
 # ==============================
 # ?? Import modul bawaan Python
 # ==============================
@@ -339,6 +339,7 @@ class SettingsCenterDialog(QDialog):
 
         self._tab_factories = {
             "general": self._create_general_tab,
+            "performance": self._create_performance_tab,
             "cleanup": self._create_cleanup_tab,
             "appearance": self._create_appearance_tab,
             "translation": self._create_translation_tab,
@@ -541,6 +542,12 @@ class SettingsCenterDialog(QDialog):
         layout.addWidget(host)
         layout.addStretch(1)
         return page
+
+    def _create_performance_tab(self):
+        from src.ui.performance_panel import PerformancePanel
+
+        self.performance_panel = PerformancePanel(SETTINGS["performance"], self._make_option_row)
+        return self._make_panel_page("performance", self.performance_panel)
 
     def _create_general_tab(self):
         meta = self._page_meta("general")
@@ -820,7 +827,7 @@ class SettingsCenterDialog(QDialog):
 
         self.cleanup_inpaint_device_combo = QComboBox()
         _prep_combo(self.cleanup_inpaint_device_combo, 210)
-        self.cleanup_inpaint_device_combo.addItem("Otomatis (CUDA jika ada)", "auto")
+        self.cleanup_inpaint_device_combo.addItem(InpaintText.DEVICE_AUTO, "auto")
         self.cleanup_inpaint_device_combo.addItem("GPU NVIDIA CUDA", "cuda")
         self.cleanup_inpaint_device_combo.addItem("CPU Saja", "cpu")
         saved_dev = str(cleanup_cfg.get('inpaint_device', 'auto') or 'auto').lower()
@@ -828,10 +835,10 @@ class SettingsCenterDialog(QDialog):
         self.cleanup_inpaint_device_combo.setCurrentIndex(dev_idx if dev_idx != -1 else 0)
         inpaint_vbox.addWidget(self._make_option_row(
             InpaintText.LABEL_DEVICE,
-            "Big-LaMa, Manga Inpaintor, dan MI-GAN berjalan cepat di CPU maupun GPU CUDA.",
+            InpaintText.DEVICE_HINT,
             self.cleanup_inpaint_device_combo))
 
-        hw_text = InpaintText.HARDWARE_CPU_ONLY
+        hw_text = InpaintText.HARDWARE_CHECK
         hw_color = theme.COLORS['muted']
         try:
             import torch
@@ -1858,6 +1865,8 @@ class SettingsCenterDialog(QDialog):
 
         if "glossary" in built and hasattr(self, '_glossary_table'):
             SETTINGS['glossary'] = self._get_glossary_from_table()
+        if "performance" in built:
+            SETTINGS["performance"].update(self.performance_panel.export_settings())
 
         save_settings(SETTINGS)
 
@@ -1867,7 +1876,7 @@ class SettingsCenterDialog(QDialog):
                 self.main_window.apply_defaults_from_settings(apply_runtime_controls=("cleanup" in built or "general" in built))
             except Exception as e:
                 print(f"Error applying default presets: {e}")
-        if "cleanup" in built and hasattr(self.main_window, '_refresh_inpaint_summary_badges'):
+        if ("cleanup" in built or "performance" in built) and hasattr(self.main_window, '_refresh_inpaint_summary_badges'):
             try:
                 self.main_window._refresh_inpaint_summary_badges()
             except Exception:

@@ -37,3 +37,4 @@ cryptography>=42.0.0
 
 # Optional offline QC benchmark only (install separately): psutil>=5.9
 # Optional Rust build only (install separately): maturin>=1.9.4,<2
+# Optional Windows DirectML (separate venv, see docs/RUST_BASELINE.md): onnxruntime-directml==1.24.4, onnx==1.22.0
