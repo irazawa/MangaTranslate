@@ -26,15 +26,16 @@ Pengukuran terpisah satu kali di CPU, termasuk pemuatan model pertama. RF-DETR d
 
 ## Ekstensi Windows opsional
 
-Batch 1 menyiapkan pemeriksaan modul saat startup (`API_VERSION = 1`). Batch 2 (`v14.9.9.13`, `mangatranslate_rs 0.2.0`) menambahkan modul geometri & tata letak opsional (`rust_core/src/geometry/`, `src/core/rust_geometry.py`) dengan fallback Python otomatis. Pemrosesan piksel/mask, RF-DETR, Big-LaMa, rendering font Qt, dan penyimpanan proyek masih di Python. Pasang toolchain Rust dan maturin di lingkungan pengembangan. Pengujian lokal memakai Rust 1.100.0 stable-x86_64-pc-windows-gnu, GCC, dlltool dan maturin 1.16.0. Dari root proyek di PowerShell dengan venv aktif (`$env:VIRTUAL_ENV = (Resolve-Path 'venv').Path`), jalankan perintah berikut.
+Batch 1 menyiapkan pemeriksaan modul saat startup (`API_VERSION = 1`). Batch 2 (`v14.9.9.13`, `mangatranslate_rs 0.2.0`) menambahkan modul geometri & tata letak opsional (`rust_core/src/geometry/`, `src/core/rust_geometry.py`). Batch 3 (`v14.9.9.14`, `mangatranslate_rs 0.3.0`) menambahkan modul pengolahan mask & persiapan inpainting opsional (`rust_core/src/imaging/`, `src/core/rust_imaging.py`) menggunakan zero-copy `PyBuffer<u8>`, `BitGrid` `u64`, scanline flood-fill, dan `RleComponents` 8-way CCL. RF-DETR, Big-LaMa, rendering font Qt, penyimpanan proyek, serta konversi warna/padding SIMD OpenCV/NumPy tetap di Python. Pasang toolchain Rust dan maturin di lingkungan pengembangan. Pengujian lokal memakai Rust 1.100.0 stable-x86_64-pc-windows-gnu, GCC, dlltool dan maturin 1.16.0. Dari root proyek di PowerShell dengan venv aktif (`$env:VIRTUAL_ENV = (Resolve-Path 'venv').Path`), jalankan perintah berikut.
 
 ```powershell
 venv\Scripts\python.exe -m pip install "maturin>=1.9.4,<2"
 venv\Scripts\maturin.exe develop --release --locked --manifest-path rust_core\Cargo.toml
 venv\Scripts\python.exe -c "from src.core.rust_bridge import get_rust_backend_status as status; print(status()); assert status()['state']=='ready'"
 cargo test --manifest-path rust_core\Cargo.toml
-venv\Scripts\python.exe -m pytest rust_core\test_bridge.py rust_core\test_geometry.py -q
+venv\Scripts\python.exe -m pytest rust_core\test_bridge.py rust_core\test_geometry.py rust_core\test_imaging.py -q
 venv\Scripts\python.exe benchmarks\geometry_bench.py
+venv\Scripts\python.exe benchmarks\imaging_bench.py
 ```
 
 Untuk menguji wheel, gunakan `maturin build --release --locked --manifest-path rust_core\Cargo.toml --interpreter venv\Scripts\python.exe` lalu pasang wheel yang cocok dari rust_core/target/wheels ke venv yang sama.
@@ -47,7 +48,36 @@ venv\Scripts\python.exe main.py
 Remove-Item Env:MANGATRANSLATE_DISABLE_RUST
 ```
 
-Untuk menonaktifkan hanya modul geometri sambil menjaga modul lain tetap siap, gunakan `MANGATRANSLATE_DISABLE_RUST_GEOMETRY=1`. Sakelar global selalu diutamakan.
+Sakelar per modul: `MANGATRANSLATE_DISABLE_RUST_GEOMETRY=1` dan `MANGATRANSLATE_DISABLE_RUST_IMAGING=1`. Sakelar global selalu diutamakan.
+
+## Hasil Benchmark Batch 3 (Image Processing & Inpainting Prep)
+
+Pengukuran `benchmarks/imaging_bench.py` (`mangatranslate_rs 0.3.0`, 1 pemanasan + 5 pengulangan, kesetaraan bit-exact `mask` dan `direct_bgr` terverifikasi pada 10/10 halaman QC sebelum pengukuran):
+
+| Operasi | Python/OpenCV median ms (rentang) | Rust median ms (rentang) | Speedup | Status produksi |
+| --- | ---: | ---: | ---: | --- |
+| `buffer_baseline` (copy+tobytes vs in-place gray) | 19,972 (17,919–22,593) | 6,852 (6,443–8,552) | 2,91x | Acuan buffer |
+| `bgr_to_gray` (10 halaman) | 4,551 (4,214–7,397) | 8,157 (7,885–10,379) | 0,56x | Tetap OpenCV AVX2 |
+| `bgr_to_rgb` (10 halaman) | 11,631 (9,846–12,555) | 16,789 (15,179–18,321) | 0,69x | Tetap OpenCV AVX2 |
+| `crop_roi_u8` swap R/B (10 ROI) | 3,322 (3,068–4,589) | 5,577 (5,505–6,839) | 0,60x | Tetap OpenCV AVX2 |
+| `safe_bubble_interior` (72 crop) | 22,649 (22,370–28,246) | 10,067 (10,027–10,390) | 2,25x | Aktif Rust |
+| `build_text_pixel_mask` (10 halaman QC) | 565,496 (487,491–680,183) | 103,135 (97,121–109,872) | **5,48x** | Aktif Rust |
+| `extract_page_inpaint_rois` (10 mask) | 24,558 (23,972–25,297) | 8,532 (8,199–10,164) | 2,88x | Aktif Rust |
+| `merge_boxes_into_rois` (10 mask) | 24,333 (23,531–27,862) | 4,518 (3,838–5,005) | **5,39x** | Aktif Rust |
+| `pad_img_to_modulo` 8/sq512 (10 halaman) | 12,767 (12,184–13,415) | 12,543 (12,434–12,830) | 1,02x | Tetap NumPy (<1,15x) |
+| `composite_unmasked` (10 halaman) | 64,877 (63,403–73,226) | 17,789 (16,617–18,167) | **3,65x** | Aktif Rust |
+
+*Catatan iterasi*: draf awal Batch 3 (memakai `PyBuffer::to_vec`/`copy_from_slice` + dilasi skalar) lebih lambat (`build_text_pixel_mask` 638,78 ms / 0,86x); setelah diganti zero-copy `PyBuffer` + `BitGrid` `u64` + scanline flood-fill + `RleComponents`, waktu turun menjadi 103,14 ms (5,48x). Gerbang empiris (<1,15x) menahan `bgr_to_gray`, `bgr_to_rgb`, `crop_roi_u8`, dan `pad_img_to_modulo` pada OpenCV/NumPy.
+
+Pengujian `benchmarks/qc_replay.py` 10 halaman QC Batch 3 (72 area, 1 pemanasan + 5 pengulangan, `QT_QPA_PLATFORM=offscreen`):
+
+| Mode | `startup_s` | RAM idle MiB | RAM puncak MiB | `mask` ms | `layout_draw` ms | `export` ms | `save` ms | `total` ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rust aktif (`0.3.0`) | 2,90 | 308,8 | **368,8** | **93,54** | 373,06 | 2113,54 | 9,54 | **2947,64** |
+| Imaging nonaktif | 2,79 | 309,2 | 384,7 | 441,55 | 349,85 | 2043,76 | 8,31 | 3184,73 |
+| Rust global nonaktif | 2,73 | 309,0 | 385,9 | 442,05 | 352,62 | 2038,02 | 9,27 | 3171,77 |
+
+Tahap `mask` membaik **4,73x** (442,05 ms → 93,54 ms) dan RAM puncak turun **17,1 MiB** (385,9 → 368,8 MiB). Seluruh 10 halaman (`count`, `mask`, `layout`, `webp`) identik antara ketiga mode dan 10/10 cocok dengan `Manga/QC_auto/*_typeset.webp` pra-Rust; `mask` dan `layout` cocok 10/10 terhadap `benchmarks/qc_python.json` (selisih `webp` pada `001.jpg` dan `004.jpg` tetap selisih pra-eksisting sejak `checkpoint/batch-1`). Bottleneck terbesar tersisa: `export` WebP (~2,11 dtk, ~72% waktu total).
 
 ## Hasil Benchmark Batch 2 (Geometri & Tata Letak)
 

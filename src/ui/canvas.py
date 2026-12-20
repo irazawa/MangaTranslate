@@ -1690,16 +1690,8 @@ class SelectableImageLabel(QLabel):
     @staticmethod
     def _find_enclosed_mask_holes(binary_mask):
         """Return uint8 0/255 mask of regions completely enclosed inside binary_mask (>0)."""
-        if binary_mask is None or binary_mask.size == 0 or not np.any(binary_mask):
-            return None
-        h, w = binary_mask.shape[:2]
-        # Pad 1px of 0 around the canvas so strokes touching image edges don't lock outside background.
-        inv = np.full((h + 2, w + 2), 255, dtype=np.uint8)
-        inv[1:-1, 1:-1][binary_mask > 0] = 0
-        ff_mask = np.zeros((h + 4, w + 4), dtype=np.uint8)
-        cv2.floodFill(inv, ff_mask, (0, 0), 0)
-        holes = inv[1:-1, 1:-1]
-        return holes if np.any(holes) else None
+        from src.core import rust_imaging as _ri
+        return _ri.find_enclosed_mask_holes(binary_mask)
 
     def _auto_fill_enclosed_inpaint_loops(self):
         """Fill interior pixels when the painted brush mask forms a closed loop."""

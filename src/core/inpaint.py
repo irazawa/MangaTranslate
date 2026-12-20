@@ -595,14 +595,8 @@ def resize_max_size(img: np.ndarray, size_limit: int, interpolation: int = cv2.I
 
 def boxes_from_mask(mask: np.ndarray) -> list[list[int]]:
     """Compute `[x1, y1, x2, y2]` bounding boxes for connected mask components."""
-    binary = ((mask > 0).astype(np.uint8)) * 255
-    num_labels, _, stats, _ = cv2.connectedComponentsWithStats(binary)
-    boxes: list[list[int]] = []
-    for i in range(1, num_labels):
-        x, y, w, h, area = stats[i]
-        if area > 0 and w > 0 and h > 0:
-            boxes.append([int(x), int(y), int(x + w), int(y + h)])
-    return boxes
+    from src.core import rust_imaging as _ri
+    return _ri.boxes_from_mask(mask)
 
 
 def _expand_crop_box(
@@ -641,33 +635,8 @@ def _merge_boxes_into_rois(
     margin: int = 80,
     min_size: int = 160,
 ) -> list[tuple[int, int, int, int]]:
-    h, w = mask.shape[:2]
-    raw_boxes = boxes_from_mask(mask)
-    if not raw_boxes:
-        return []
-    merged: list[list[int]] = [
-        list(_expand_crop_box(w, h, b, margin=margin, min_size=min_size))
-        for b in raw_boxes
-    ]
-    changed = True
-    while changed and len(merged) > 1:
-        changed = False
-        next_merged: list[list[int]] = []
-        for box in merged:
-            placed = False
-            for m in next_merged:
-                if not (box[2] < m[0] or box[0] > m[2] or box[3] < m[1] or box[1] > m[3]):
-                    m[0] = min(m[0], box[0])
-                    m[1] = min(m[1], box[1])
-                    m[2] = max(m[2], box[2])
-                    m[3] = max(m[3], box[3])
-                    placed = True
-                    changed = True
-                    break
-            if not placed:
-                next_merged.append(box)
-        merged = next_merged
-    return [(b[0], b[1], b[2], b[3]) for b in merged]
+    from src.core import rust_imaging as _ri
+    return _ri.merge_boxes_into_rois(mask, margin=margin, min_size=min_size)
 
 
 def _normalize_rgb_and_mask(
@@ -1059,8 +1028,8 @@ class InpaintEngineManager:
                 (orig_rgb.shape[1], orig_rgb.shape[0]),
                 interpolation=cv2.INTER_CUBIC,
             )
-        fg = (mask > 0)[:, :, None]
-        return np.where(fg, filled_rgb, orig_rgb).astype(np.uint8)
+        from src.core import rust_imaging as _ri
+        return _ri.composite_unmasked(orig_rgb, mask, filled_rgb)
 
     def _run_roi_crops(
         self,

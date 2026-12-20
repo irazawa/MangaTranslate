@@ -1,4 +1,5 @@
 mod geometry;
+mod imaging;
 
 use pyo3::prelude::*;
 
@@ -13,5 +14,6 @@ fn mangatranslate_rs(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     module.add_function(wrap_pyfunction!(health_check, module)?)?;
     geometry::register(module)?;
+    imaging::register(module)?;
     Ok(())
 }

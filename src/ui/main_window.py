@@ -1,4 +1,4 @@
-# Manga OCR & Typeset Tool v14.9.9.13
+# Manga OCR & Typeset Tool v14.9.9.14
 # ==============================
 # ?? Import modul bawaan Python
 # ==============================
@@ -9002,45 +9002,14 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
 
     def _clamp_expanded_rect_to_bubble_lobe(self, gray, instance, expanded_rect, img_w, img_h):
         """Batasi rect ekspansi ke lebar/tinggi aktual lobus balon pada posisi teks."""
-        x1 = max(0, min(instance.x(), expanded_rect.x()))
-        y1 = max(0, min(instance.y(), expanded_rect.y()))
-        x2 = min(img_w, max(instance.x() + instance.width(), expanded_rect.x() + expanded_rect.width()))
-        y2 = min(img_h, max(instance.y() + instance.height(), expanded_rect.y() + expanded_rect.height()))
-        if x2 - x1 < 12 or y2 - y1 < 12:
-            return expanded_rect
-        crop = gray[y1:y2, x1:x2]
-        ix1, iy1 = max(0, instance.x() - x1), max(0, instance.y() - y1)
-        ix2, iy2 = min(x2 - x1, instance.x() + instance.width() - x1), min(y2 - y1, instance.y() + instance.height() - y1)
-        if ix2 <= ix1 or iy2 <= iy1:
-            return expanded_rect
-        inner_area = max(1, (iy2 - iy1) * (ix2 - ix1))
-        zone = None
-        for thresh_val, is_bright in ((200, True), (55, False)):
-            binary = ((crop >= thresh_val) if is_bright else (crop <= thresh_val)).astype(np.uint8)
-            _n, lbl, _st, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
-            inner = lbl[iy1:iy2, ix1:ix2]
-            vals, counts = np.unique(inner[inner > 0], return_counts=True)
-            if len(vals):
-                best_i = int(counts.argmax())
-                if int(counts[best_i]) >= 0.30 * inner_area:
-                    zone = (lbl == int(vals[best_i])).astype(np.uint8)
-                    break
-        if zone is None:
-            return expanded_rect
-        band_y = zone[iy1:iy2, :]
-        xs = np.where(band_y.mean(axis=0) >= 0.5)[0]
-        band_x = zone[:, ix1:ix2]
-        ys = np.where(band_x.mean(axis=1) >= 0.5)[0]
-        if xs.size == 0 or ys.size == 0:
-            return expanded_rect
-        lobe_rect = QRect(
-            int(xs.min() + x1),
-            int(ys.min() + y1),
-            int(xs.max() - xs.min() + 1),
-            int(ys.max() - ys.min() + 1),
-        )
-        clamped = expanded_rect.intersected(lobe_rect)
-        return clamped.united(instance) if not clamped.isEmpty() else expanded_rect
+        from src.core import rust_imaging as _ri
+        return QRect(*_ri.clamp_expanded_rect_to_bubble_lobe(
+            gray,
+            _ri._rect_tuple(instance),
+            _ri._rect_tuple(expanded_rect),
+            img_w,
+            img_h,
+        ))
 
     def _translate_batch(self, texts):
         """Terjemahkan daftar teks; satu panggilan batch API bila provider mendukung,
@@ -9303,25 +9272,12 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
 
                 _emit_inpaint_progress(5, f"Menjalankan inpaint full-page ({engine_label})...")
 
+                from src.core import rust_imaging as _ri
                 h, w = work_bgr.shape[:2]
                 # Kelompokkan piksel mask berdekatan secara ringkas agar model AI hanya
                 # memproses area bubble yang relevan dan tidak melebar menjadi 1 halaman penuh.
-                grp_k = cv2.getStructuringElement(cv2.MORPH_RECT, (33, 33))
-                grouped = cv2.dilate(mask, grp_k)
-                num_c, _lbl, stats, _ = cv2.connectedComponentsWithStats(grouped, connectivity=8)
-                rois = []
                 pad_roi = 64 if engine_id == 'migan' else 48
-                total_roi_area = 0
-                for ci in range(1, num_c):
-                    rx, ry, rw, rh, _area = (int(v) for v in stats[ci])
-                    x1 = max(0, rx - pad_roi)
-                    y1 = max(0, ry - pad_roi)
-                    x2 = min(w, rx + rw + pad_roi)
-                    y2 = min(h, ry + rh + pad_roi)
-                    if cv2.countNonZero(mask[y1:y2, x1:x2]) < 12:
-                        continue
-                    rois.append((x1, y1, x2, y2))
-                    total_roi_area += (x2 - x1) * (y2 - y1)
+                _nz_roi, rois, total_roi_area = _ri.extract_page_inpaint_rois(mask, pad_roi)
 
                 try:
                     if rois and total_roi_area < 0.72 * (w * h):
@@ -9347,8 +9303,7 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
                             if res_bgr.shape[:2] != (y2 - y1, x2 - x1):
                                 res_bgr = cv2.resize(res_bgr, (x2 - x1, y2 - y1), interpolation=cv2.INTER_LINEAR)
                             # Salin hanya di sekitar area mask yang di-feather halus
-                            blend_m = cv2.dilate(crop_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))) > 0
-                            work_bgr[y1:y2, x1:x2][blend_m] = res_bgr[blend_m]
+                            _ri.blend_inpainted_roi(work_bgr, (x1, y1, x2, y2), res_bgr, mask)
                         if roi_ok:
                             cleaned = Image.fromarray(cv2.cvtColor(work_bgr, cv2.COLOR_BGR2RGB))
                     else:
@@ -9386,15 +9341,8 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
     @staticmethod
     def _safe_bubble_interior(zone, close_k=None, erode_k=None):
         """Fill enclosed interior holes inside bubble zone (e.g. bold kanji) without bridging across exterior line art."""
-        if erode_k is None:
-            erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
-        zpad = np.pad((zone > 0).astype(np.uint8) * 255, 16, mode='constant', constant_values=0)
-        inv0 = np.where(zpad > 0, 0, 255).astype(np.uint8)
-        ff0 = np.zeros((inv0.shape[0] + 2, inv0.shape[1] + 2), dtype=np.uint8)
-        cv2.floodFill(inv0, ff0, (0, 0), 128)
-        # Only dark pixels NOT connected to the exterior (inv0 != 128) are interior text holes
-        z_solid = np.where(inv0 == 128, 0, 255).astype(np.uint8)
-        return cv2.erode(z_solid, erode_k)[16:-16, 16:-16]
+        from src.core import rust_imaging as _ri
+        return _ri.safe_bubble_interior(zone, close_k=close_k, erode_k=erode_k)
 
     def _build_text_pixel_mask(self, cv_image, polygons, expanded_rects=None):
         """Bangun mask inpaint berisi HANYA piksel teks di dalam tiap region.
@@ -9406,195 +9354,12 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
         - Seed pencarian piksel dibatasi ketat pada kotak teks asli (`bx1..bx2, by1..by2`)
           agar perluasan rect layout tidak pernah menarik artwork/wajah ke dalam mask.
         """
-        h, w = cv_image.shape[:2]
-        mask = np.zeros((h, w), dtype=np.uint8)
-        gray = cv2.cvtColor(cv_image, cv2.COLOR_BGR2GRAY)
+        from src.core import rust_imaging as _ri
         pad = max(3, int(self.settings.get('inpaint_padding', 5)))
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (pad, pad))
-        close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17))
-        erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
-        link_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
-
-        direct_bgr = cv_image.copy()
-        direct_any = False
-
-        for idx, polygon in enumerate(polygons):
-            rect = polygon.boundingRect()
-            bx1 = max(0, rect.x())
-            by1 = max(0, rect.y())
-            bx2 = min(w, rect.x() + rect.width())
-            by2 = min(h, rect.y() + rect.height())
-            if bx2 - bx1 < 4 or by2 - by1 < 4:
-                continue
-
-            ex1, ey1, ex2, ey2 = bx1, by1, bx2, by2
-            if expanded_rects and idx < len(expanded_rects) and expanded_rects[idx] is not None:
-                erect = expanded_rects[idx]
-                ex1 = max(0, min(bx1, erect.x()))
-                ey1 = max(0, min(by1, erect.y()))
-                ex2 = min(w, max(bx2, erect.x() + erect.width()))
-                ey2 = min(h, max(by2, erect.y() + erect.height()))
-
-            # Include the outline even when the detector only returned a narrow
-            # text column. Open regions still use the original strict clamp.
-            pad_ctx = max(40, min(112, max(bx2 - bx1, by2 - by1)))
-            x1, y1 = max(0, ex1 - pad_ctx), max(0, ey1 - pad_ctx)
-            x2, y2 = min(w, ex2 + pad_ctx), min(h, ey2 + pad_ctx)
-            crop = gray[y1:y2, x1:x2]
-            inner_area = max(1, (by2 - by1) * (bx2 - bx1))
-
-            zone = None
-            is_bright = True
-            for thresh_val, bright_flag in ((200, True), (55, False)):
-                binary = ((crop >= thresh_val) if bright_flag else (crop <= thresh_val)).astype(np.uint8)
-                _n, lbl, st_lbl, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
-                inner = lbl[by1 - y1:by2 - y1, bx1 - x1:bx2 - x1]
-                vals, counts = np.unique(inner[inner > 0], return_counts=True)
-                if len(vals):
-                    best_i = int(counts.argmax())
-                    best_lbl = int(vals[best_i])
-                    best_cnt = int(counts[best_i])
-                    comp_area = int(st_lbl[best_lbl, cv2.CC_STAT_AREA])
-                    if best_cnt >= 0.30 * inner_area or (
-                        best_cnt >= 0.12 * inner_area and comp_area >= 1.6 * inner_area
-                    ):
-                        zone = (lbl == best_lbl).astype(np.uint8)
-                        is_bright = bright_flag
-                        break
-
-            if zone is not None:
-                zint_raw = self._safe_bubble_interior(zone, close_k=close_k, erode_k=erode_k)
-                _nz, lbl_z, _stz, _ = cv2.connectedComponentsWithStats((zint_raw > 0).astype(np.uint8), connectivity=8)
-                z_inner = lbl_z[by1 - y1:by2 - y1, bx1 - x1:bx2 - x1]
-                z_vals = z_inner[z_inner > 0]
-                if len(z_vals):
-                    zv, zc = np.unique(z_vals, return_counts=True)
-                    main_zid = int(zv[int(zc.argmax())])
-                    zint = np.where(lbl_z == main_zid, 255, 0).astype(np.uint8)
-                else:
-                    zint = np.where(zint_raw > 0, 255, 0).astype(np.uint8)
-
-                zone_vals = crop[zone > 0]
-                is_flat_bubble = False
-                zone_med = 255.0 if is_bright else 0.0
-                q25, q75 = (zone_med, zone_med)
-                if zone_vals.size > 0:
-                    q25, zone_med, q75 = np.percentile(zone_vals, [25, 50, 75])
-                    is_flat_bubble = ((q75 - q25) <= 12.0)
-
-                if is_bright:
-                    stroke_thresh = 220 if (is_flat_bubble and zone_med >= 242.0) else 195
-                    all_dark = ((crop < stroke_thresh) & (zint > 0)).astype(np.uint8)
-                else:
-                    stroke_thresh = 45 if (is_flat_bubble and zone_med <= 15.0) else 60
-                    all_dark = ((crop > stroke_thresh) & (zint > 0)).astype(np.uint8)
-
-                n_s, lbl_s, st_s, _ = cv2.connectedComponentsWithStats(all_dark, connectivity=8)
-                if n_s <= 1:
-                    continue
-
-                poly_win = np.zeros_like(zint)
-                px1 = max(0, bx1 - x1 - 4)
-                py1 = max(0, by1 - y1 - 4)
-                px2 = min(x2 - x1, bx2 - x1 + 4)
-                py2 = min(y2 - y1, by2 - y1 + 4)
-                poly_win[py1:py2, px1:px2] = 1
-
-                seed_ids = {int(c) for c in np.unique(lbl_s[(poly_win > 0) & (lbl_s > 0)]) if c > 0}
-                selected_ids = set(seed_ids)
-
-                ch, cw = zone.shape[:2]
-                zint_area = int(np.count_nonzero(zint))
-                border_touches = (
-                    int(np.count_nonzero(zone[0, :])) + int(np.count_nonzero(zone[-1, :]))
-                    + int(np.count_nonzero(zone[:, 0])) + int(np.count_nonzero(zone[:, -1]))
-                )
-
-                # Perluas ke komponen sejenis yang berdekatan hanya bila berada di dalam balon tertutup
-                if selected_ids and border_touches <= 8:
-                    seed_mask = np.isin(lbl_s, list(selected_ids)).astype(np.uint8) * 255
-                    for _hop in range(1):
-                        frontier = cv2.dilate(seed_mask, link_k)
-                        frontier[zint == 0] = 0
-                        new_ids = {int(c) for c in np.unique(lbl_s[(frontier > 0) & (lbl_s > 0)]) if c > 0} - selected_ids
-                        if not new_ids:
-                            break
-                        selected_ids |= new_ids
-                        seed_mask = np.isin(lbl_s, list(selected_ids)).astype(np.uint8) * 255
-
-                # Bila balon benar-benar tertutup rapat di dalam crop, sapu semua karakter/furigana tersisa di interiornya
-                win_area = max(1, (px2 - px1) * (py2 - py1))
-                sealed = (
-                    border_touches <= 2
-                    and 0 < zint_area < 0.85 * ch * cw
-                    and win_area >= 0.12 * zint_area
-                )
-                if sealed:
-                    for ci in range(1, n_s):
-                        if int(st_s[ci, cv2.CC_STAT_AREA]) < 0.45 * zint_area:
-                            selected_ids.add(ci)
-
-                allowed_margin = max(8, pad * 2)
-                if sealed and is_flat_bubble and seed_ids:
-                    # Retain nearby furigana and protruding strokes selected
-                    # above, bounded by both the text scale and eroded interior.
-                    allowed_margin = max(allowed_margin, min(32, min(bx2 - bx1, by2 - by1) * 2 // 3))
-                ax1 = max(0, bx1 - x1 - allowed_margin)
-                ay1 = max(0, by1 - y1 - allowed_margin)
-                ax2 = min(x2 - x1, bx2 - x1 + allowed_margin)
-                ay2 = min(y2 - y1, by2 - y1 + allowed_margin)
-                filtered_ids = set()
-                for ci in selected_ids:
-                    cx, cy, cbw, cbh, _carea = (int(v) for v in st_s[ci])
-                    ix1, iy1 = max(cx, ax1), max(cy, ay1)
-                    ix2, iy2 = min(cx + cbw, ax2), min(cy + cbh, ay2)
-                    if ix2 <= ix1 or iy2 <= iy1:
-                        continue
-                    if (ix2 - ix1) * (iy2 - iy1) >= 0.50 * max(1, cbw * cbh):
-                        filtered_ids.add(ci)
-                selected_ids = filtered_ids
-
-                if not selected_ids:
-                    continue
-                strokes = np.isin(lbl_s, list(selected_ids)).astype(np.uint8) * 255
-                dil = cv2.dilate(strokes, kernel, iterations=2)
-                dil[zint == 0] = 0
-                clamp_mask = np.zeros_like(dil)
-                cx1_c = max(0, ax1 - pad)
-                cy1_c = max(0, ay1 - pad)
-                cx2_c = min(x2 - x1, ax2 + pad)
-                cy2_c = min(y2 - y1, ay2 + pad)
-                clamp_mask[cy1_c:cy2_c, cx1_c:cx2_c] = 255
-                dil[clamp_mask == 0] = 0
-                if not dil.any():
-                    continue
-
-                if is_flat_bubble:
-                    bgr_crop = direct_bgr[y1:y2, x1:x2]
-                    fill_bgr = np.median(bgr_crop[zone > 0], axis=0).astype(np.uint8)
-                    bgr_crop[dil > 0] = fill_bgr
-                    direct_any = True
-                    continue
-
-                mask[y1:y2, x1:x2] = cv2.bitwise_or(mask[y1:y2, x1:x2], dil)
-                continue
-
-            crop_tight = gray[by1:by2, bx1:bx2]
-            block_size = min(31, (min(crop_tight.shape) // 2) * 2 + 1)
-            if block_size < 3:
-                continue
-            thresh_type = cv2.THRESH_BINARY_INV if crop_tight.mean() >= 128 else cv2.THRESH_BINARY
-            local = cv2.adaptiveThreshold(
-                crop_tight, 255, cv2.ADAPTIVE_THRESH_MEAN_C, thresh_type, block_size, 9
-            )
-            poly_mask = np.zeros_like(local)
-            pts = np.array([[p.x() - bx1, p.y() - by1] for p in polygon], dtype=np.int32)
-            cv2.fillPoly(poly_mask, [pts], 255)
-            local = cv2.bitwise_and(local, poly_mask)
-            dil_local = cv2.dilate(local, kernel, iterations=2)
-            mask[by1:by2, bx1:bx2] = cv2.bitwise_or(mask[by1:by2, bx1:bx2], dil_local)
-
-        self._direct_bubble_cleaned_bgr = direct_bgr if direct_any else None
+        mask, direct_bgr = _ri.build_text_pixel_mask(
+            cv_image, polygons, expanded_rects=expanded_rects, inpaint_padding=pad
+        )
+        self._direct_bubble_cleaned_bgr = direct_bgr
         return mask
 
     def _find_bubble_interior(self, gray_crop):
@@ -9700,41 +9465,8 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
           rasio panjang:tebal ekstrem.
         Return porsi piksel goresan yang berbentuk huruf (0..1).
         """
-        gh, gw = gray.shape[:2]
-        x1 = max(0, block.x())
-        y1 = max(0, block.y())
-        x2 = min(gw, block.x() + block.width())
-        y2 = min(gh, block.y() + block.height())
-        if x2 - x1 < 8 or y2 - y1 < 8:
-            return 0.0
-        crop = gray[y1:y2, x1:x2]
-        background = float(np.median(crop))
-        strokes = (np.abs(crop.astype(np.int16) - background) > 60).astype(np.uint8)
-        total_px = int(strokes.sum())
-        if total_px < 20:
-            return 0.0
-        num, _labels, stats, _cent = cv2.connectedComponentsWithStats(strokes, connectivity=8)
-        letter_px = 0
-        letters = 0
-        for i in range(1, num):
-            bw, bh, area = int(stats[i, 2]), int(stats[i, 3]), int(stats[i, 4])
-            if area < 10:
-                continue  # noise/titik screentone
-            fill = area / max(1, bw * bh)
-            elongation = max(bw, bh) / max(1, min(bw, bh))
-            if fill < 0.28 or elongation > 8:
-                continue  # garis tipis/memanjang — bukan huruf
-            letters += 1
-            letter_px += area
-        if letters < 2:
-            return 0.0
-        coverage = letter_px / max(1, (y2 - y1) * (x2 - x1))
-        if coverage < 0.02 or coverage > 0.75:
-            return 0.0
-        purity = letter_px / total_px
-        # Blok teks didominasi goresan huruf; area speed line hanya menyisakan
-        # sedikit potongan kompak di antara garis-garis panjang.
-        return purity if purity >= 0.45 else 0.0
+        from src.core import rust_imaging as _ri
+        return _ri.score_text_block(gray, (block.x(), block.y(), block.width(), block.height()))
 
     def _assign_regions_to_text_blocks(self, cv_image, created_areas):
         """Koreksi box VLM dengan blok teks morfologis, digerbang latar polos.
