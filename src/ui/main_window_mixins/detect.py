@@ -137,27 +137,15 @@ class DetectMixin:
         if not is_available: dl_cb.setChecked(False)
 
     def split_extended_bubbles(self, detections, split_threshold=2.5):
+        from src.core import rust_geometry as _rg
+        rects = [_rg._rect_tuple(item['polygon'].boundingRect()) for item in detections]
+        split_items = _rg.split_extended_bubble_rects(rects, split_threshold=split_threshold)
         new_detections = []
-        for item in detections:
-            poly = item['polygon']
-            bbox = poly.boundingRect()
-            if bbox.width() <= 0 or bbox.height() <= 0: continue
-            aspect_ratio = bbox.width() / bbox.height()
-
-            if aspect_ratio > split_threshold:
-                mid_x = bbox.left() + bbox.width() // 2
-                poly1 = QPolygon(QRect(bbox.left(), bbox.top(), bbox.width() // 2, bbox.height()))
-                poly2 = QPolygon(QRect(mid_x, bbox.top(), bbox.width() // 2, bbox.height()))
-                new_detections.append({'polygon': poly1, 'text': None}) # Teks akan di-OCR ulang
-                new_detections.append({'polygon': poly2, 'text': None})
-            elif (1 / aspect_ratio) > split_threshold:
-                mid_y = bbox.top() + bbox.height() // 2
-                poly1 = QPolygon(QRect(bbox.left(), bbox.top(), bbox.width(), bbox.height() // 2))
-                poly2 = QPolygon(QRect(bbox.left(), mid_y, bbox.width(), bbox.height() // 2))
-                new_detections.append({'polygon': poly1, 'text': None})
-                new_detections.append({'polygon': poly2, 'text': None})
+        for idx, rect_tuple, was_split in split_items:
+            if was_split:
+                new_detections.append({'polygon': QPolygon(QRect(*rect_tuple)), 'text': None}) # Teks akan di-OCR ulang
             else:
-                new_detections.append(item)
+                new_detections.append(detections[idx])
         return new_detections
 
     def on_detection_complete(self, image_path, detections):

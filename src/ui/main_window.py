@@ -1,4 +1,4 @@
-# Manga OCR & Typeset Tool v14.9.9.12
+# Manga OCR & Typeset Tool v14.9.9.13
 # ==============================
 # ?? Import modul bawaan Python
 # ==============================
@@ -7618,73 +7618,31 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
         h, w = image_shape[:2]
         diag = math.hypot(w, h)
         max_gap = diag * (0.018 if strict else 0.04)
+        from src.core import rust_geometry as _rg
         sorted_boxes = [item for item in boxes if item and item[1] is not None]
-        sorted_boxes.sort(key=lambda item: item[1].boundingRect().top())
-
-        clusters = []
-        for text, polygon in sorted_boxes:
-            rect = self._clamp_rect(polygon.boundingRect(), w, h)
-            merged = False
-            for cluster in clusters:
-                if self._rects_should_merge(rect, cluster['rect'], strict, max_gap):
-                    cluster['rect'] = cluster['rect'].united(rect)
-                    cluster['polygons'].append(polygon)
-                    cluster['texts'].append(text)
-                    merged = True
-                    break
-            if not merged:
-                clusters.append({'rect': rect, 'polygons': [polygon], 'texts': [text]})
+        if not sorted_boxes:
+            return []
+        raw_rects = [_rg._rect_tuple(item[1].boundingRect()) for item in sorted_boxes]
+        raw_clusters = _rg.cluster_text_boxes(raw_rects, w, h, strict=strict)
 
         merged_results = []
-        for cluster in clusters:
-            combined_text = self._combine_texts(cluster['texts'])
-            polygon = self._polygon_from_rect(cluster['rect'])
+        for rect_tuple, member_indices in raw_clusters:
+            combined_text = self._combine_texts([sorted_boxes[i][0] for i in member_indices])
+            polygon = self._polygon_from_rect(QRect(*rect_tuple))
             merged_results.append((combined_text, polygon))
         return merged_results
 
     def _rects_should_merge(self, rect_a, rect_b, strict, max_gap):
-        if rect_a.intersects(rect_b):
-            return True
-        distance = self._rect_distance(rect_a, rect_b)
-        if distance > max_gap:
-            return False
-        vertical_overlap = self._axis_overlap_ratio(
-            rect_a.top(), rect_a.top() + rect_a.height(),
-            rect_b.top(), rect_b.top() + rect_b.height()
-        )
-        horizontal_overlap = self._axis_overlap_ratio(
-            rect_a.left(), rect_a.left() + rect_a.width(),
-            rect_b.left(), rect_b.left() + rect_b.width()
-        )
-        if strict:
-            if vertical_overlap >= 0.35 and distance <= max_gap * 0.75:
-                return True
-            if horizontal_overlap >= 0.55 and distance <= max_gap * 0.75:
-                return True
-            return False
-        if vertical_overlap >= 0.2 or horizontal_overlap >= 0.65:
-            return True
-        return distance <= max_gap * 0.6
+        from src.core import rust_geometry as _rg
+        return _rg.rects_should_merge(_rg._rect_tuple(rect_a), _rg._rect_tuple(rect_b), strict, max_gap)
 
     def _rect_distance(self, rect_a, rect_b):
-        ax1 = rect_a.left()
-        ax2 = rect_a.right()
-        ay1 = rect_a.top()
-        ay2 = rect_a.bottom()
-        bx1 = rect_b.left()
-        bx2 = rect_b.right()
-        by1 = rect_b.top()
-        by2 = rect_b.bottom()
-        dx = max(0, max(bx1 - ax2, ax1 - bx2))
-        dy = max(0, max(by1 - ay2, ay1 - by2))
-        return math.hypot(dx, dy)
+        from src.core import rust_geometry as _rg
+        return _rg.rect_distance(_rg._rect_tuple(rect_a), _rg._rect_tuple(rect_b))
 
     def _axis_overlap_ratio(self, a_start, a_end, b_start, b_end):
-        overlap = max(0.0, min(a_end, b_end) - max(a_start, b_start))
-        if overlap <= 0:
-            return 0.0
-        min_size = max(1.0, min(a_end - a_start, b_end - b_start))
-        return overlap / min_size
+        from src.core import rust_geometry as _rg
+        return _rg.axis_overlap_ratio(a_start, a_end, b_start, b_end)
 
     def _polygon_from_rect(self, rect):
         x1 = rect.left()
@@ -7699,15 +7657,8 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
         ])
 
     def _clamp_rect(self, rect, width, height):
-        x = max(0, rect.left())
-        y = max(0, rect.top())
-        right = min(rect.right(), width - 1)
-        bottom = min(rect.bottom(), height - 1)
-        if right < x:
-            right = x
-        if bottom < y:
-            bottom = y
-        return QRect(x, y, (right - x) + 1, (bottom - y) + 1)
+        from src.core import rust_geometry as _rg
+        return QRect(*_rg.clamp_rect(_rg._rect_tuple(rect), width, height))
 
     def _refine_polygon_with_image(self, cv_image, polygon):
         rect = polygon.boundingRect()
@@ -8923,27 +8874,10 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
 
     def _dedupe_regions(self, regions):
         """Buang area duplikat/tumpang-tindih (sisakan yang terbesar)."""
-        kept = []
-        for polygon in sorted(
-            regions,
-            key=lambda p: -(p.boundingRect().width() * p.boundingRect().height())
-        ):
-            rect = polygon.boundingRect()
-            rect_area = rect.width() * rect.height()
-            is_duplicate = False
-            for kept_poly in kept:
-                kept_rect = kept_poly.boundingRect()
-                inter = rect.intersected(kept_rect)
-                if inter.isEmpty():
-                    continue
-                inter_area = inter.width() * inter.height()
-                smaller = min(rect_area, kept_rect.width() * kept_rect.height())
-                if smaller > 0 and inter_area >= 0.6 * smaller:
-                    is_duplicate = True
-                    break
-            if not is_duplicate:
-                kept.append(polygon)
-        return kept
+        from src.core import rust_geometry as _rg
+        rects = [_rg._rect_tuple(p.boundingRect()) for p in regions]
+        kept_indices = _rg.dedupe_region_indices(rects, scores=None, overlap_threshold=0.6)
+        return [regions[i] for i in kept_indices]
 
     def _dedupe_by_confidence(self, candidates):
         """Buang deteksi ganda, utamakan confidence tertinggi.
@@ -8955,27 +8889,18 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
         bersebelahan — box pelintas itu harus kalah dari box presisi per-teks,
         bukan menang karena ukurannya.
         """
-        kept = []
-        for polygon, score in sorted(candidates, key=lambda c: -c[1]):
-            rect = polygon.boundingRect()
-            is_duplicate = False
-            for kept_poly in kept:
-                kept_rect = kept_poly.boundingRect()
-                inter = rect.intersected(kept_rect)
-                if inter.isEmpty():
-                    continue
-                inter_area = inter.width() * inter.height()
-                smaller = min(rect.width() * rect.height(), kept_rect.width() * kept_rect.height())
-                if smaller > 0 and inter_area >= 0.6 * smaller:
-                    is_duplicate = True
-                    break
-            if not is_duplicate:
-                kept.append(polygon)
-        return kept
+        from src.core import rust_geometry as _rg
+        rects = [_rg._rect_tuple(p.boundingRect()) for p, _score in candidates]
+        scores = [float(score) for _p, score in candidates]
+        kept_indices = _rg.dedupe_region_indices(rects, scores=scores, overlap_threshold=0.6)
+        return [candidates[i][0] for i in kept_indices]
 
     def _sort_regions_reading_order(self, regions):
         """Urutkan balon per baris (band vertikal), kanan-ke-kiri khas manga."""
-        regions.sort(key=lambda p: (p.boundingRect().top() // 80, -p.boundingRect().right()))
+        from src.core import rust_geometry as _rg
+        rects = [_rg._rect_tuple(p.boundingRect()) for p in regions]
+        order = _rg.sort_reading_order_indices(rects, band_height=80)
+        regions[:] = [regions[i] for i in order]
 
     def _expand_rects_into_bubbles(self, polygons, bubble_rects, img_w, img_h, cv_image=None, panel_rects=None):
         """Perluas rect tiap blok teks ke interior balon yang menaunginya.
@@ -8988,6 +8913,7 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
         balon lokal pada band teks tersebut agar tidak meluber keluar lekukan
         balon ganda atau menembus batas panel.
         """
+        from src.core import rust_geometry as _rg
         instance_rects = [p.boundingRect() for p in polygons]
         if not instance_rects or not bubble_rects:
             return instance_rects
@@ -8995,76 +8921,22 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
         panel_rects = panel_rects or []
         gray = cv2.cvtColor(cv_image, cv2.COLOR_BGR2GRAY) if cv_image is not None else None
 
-        # Balon terkecil yang memuat pusat blok, dipasangkan dengan panelnya
-        # agar satu box bubble RF-DETR yang melintasi batas panel tidak
-        # menggabungkan balon dari dua panel berbeda.
-        owner = {}
-        for i, rect in enumerate(instance_rects):
-            center = rect.center()
-            best_idx, best_area = -1, None
-            for b_idx, bubble in enumerate(bubble_rects):
-                if bubble.contains(center):
-                    area = bubble.width() * bubble.height()
-                    if best_area is None or area < best_area:
-                        best_idx, best_area = b_idx, area
-            best_panel, best_parea = -1, None
-            for p_idx, panel in enumerate(panel_rects):
-                if panel.contains(center):
-                    parea = panel.width() * panel.height()
-                    if best_parea is None or parea < best_parea:
-                        best_panel, best_parea = p_idx, parea
-            owner[i] = (best_idx, best_panel)
-
-        groups = {}
-        for i, (b_idx, p_idx) in owner.items():
-            if b_idx >= 0:
-                groups.setdefault((b_idx, p_idx), []).append(i)
-
-        expanded = dict(enumerate(instance_rects))
-        expanded_idx = set()
-        for (b_idx, p_idx), members in groups.items():
-            bubble = QRect(bubble_rects[b_idx])
-            if p_idx >= 0:
-                clipped_bubble = bubble.intersected(panel_rects[p_idx])
-                if not clipped_bubble.isEmpty():
-                    bubble = clipped_bubble
-            if len(members) == 1:
-                expanded[members[0]] = QRect(bubble)
-                expanded_idx.add(members[0])
-                continue
-            centers = [instance_rects[i].center() for i in members]
-            xs = [c.x() for c in centers]
-            ys = [c.y() for c in centers]
-            split_x = (max(xs) - min(xs)) >= (max(ys) - min(ys))
-            keys = xs if split_x else ys
-            order = sorted(range(len(members)), key=lambda k: keys[k])
-            for pos, k in enumerate(order):
-                lo = bubble.left() if split_x else bubble.top()
-                hi = bubble.right() if split_x else bubble.bottom()
-                if pos > 0:
-                    lo = (keys[order[pos - 1]] + keys[k]) // 2
-                if pos < len(order) - 1:
-                    hi = (keys[k] + keys[order[pos + 1]]) // 2
-                if split_x:
-                    expanded[members[k]] = QRect(lo, bubble.top(), hi - lo, bubble.height())
-                else:
-                    expanded[members[k]] = QRect(bubble.left(), lo, bubble.width(), hi - lo)
-            expanded_idx.update(members)
+        partitioned = _rg.partition_bubble_rects(
+            [_rg._rect_tuple(r) for r in instance_rects],
+            [_rg._rect_tuple(b) for b in bubble_rects],
+            [_rg._rect_tuple(p) for p in panel_rects],
+        )
 
         result = []
         for i, instance in enumerate(instance_rects):
-            rect = expanded[i]
-            if i in expanded_idx:
+            rect_tuple, was_expanded = partitioned[i]
+            rect = QRect(*rect_tuple)
+            if was_expanded:
                 if gray is not None:
                     rect = self._clamp_expanded_rect_to_bubble_lobe(gray, instance, rect, img_w, img_h)
-                # Padding agar teks tidak menempel outline balon.
-                pad_x = max(3, min(9, rect.width() // 20))
-                pad_y = max(3, min(9, rect.height() // 20))
-                rect = rect.adjusted(pad_x, pad_y, -pad_x, -pad_y)
-                rect = rect.intersected(QRect(0, 0, img_w, img_h))
-                # Jangan mengecilkan ruang di bawah rect teks aslinya.
-                if rect.width() < instance.width() or rect.height() < instance.height():
-                    rect = rect.united(instance)
+                rect = QRect(*_rg.finalize_bubble_rect(
+                    _rg._rect_tuple(rect), _rg._rect_tuple(instance), img_w, img_h
+                ))
             result.append(rect)
         return result
 
@@ -9125,31 +8997,8 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
     @staticmethod
     def _anchor_bubble_rect(rect, cleanup_rect):
         """Trim one-sided expansion into a joined lobe without moving the OCR mask."""
-        if cleanup_rect.isEmpty():
-            return rect
-        if not rect.contains(cleanup_rect):
-            # A split through a faded bubble may clip a few pixels of the OCR
-            # box. Trim only the opposite edges, never cross the split.
-            overlap = rect.intersected(cleanup_rect)
-            if overlap.width() * overlap.height() < 0.9 * cleanup_rect.width() * cleanup_rect.height():
-                return rect
-            delta = overlap.center() - rect.center()
-            if abs(delta.x()) > rect.width() * 0.1 and abs(delta.y()) > rect.height() * 0.1:
-                return rect.intersected(rect.translated(delta * 1.5)).united(overlap)
-            return rect
-
-        def trim(before, after, size):
-            # Keep the normal padding on the close side. A narrow source near
-            # one end of the layout usually indicates a connected second lobe.
-            span = size + before + after
-            if min(before, after) * 10 < span or abs(before - after) <= max(size, span // 3):
-                return 0, 0
-            slack = min(before, after) // 4
-            return max(0, before - after - slack), max(0, after - before - slack)
-
-        left, right = trim(cleanup_rect.left() - rect.left(), rect.right() - cleanup_rect.right(), cleanup_rect.width())
-        top, bottom = trim(cleanup_rect.top() - rect.top(), rect.bottom() - cleanup_rect.bottom(), cleanup_rect.height())
-        return rect.adjusted(left, top, -right, -bottom)
+        from src.core import rust_geometry as _rg
+        return QRect(*_rg.anchor_bubble_rect(_rg._rect_tuple(rect), _rg._rect_tuple(cleanup_rect)))
 
     def _clamp_expanded_rect_to_bubble_lobe(self, gray, instance, expanded_rect, img_w, img_h):
         """Batasi rect ekspansi ke lebar/tinggi aktual lobus balon pada posisi teks."""

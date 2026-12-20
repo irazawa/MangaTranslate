@@ -4,7 +4,7 @@
 
 Aplikasi ini mendukung input **gambar satuan, folder chapter, file proyek `.manga_proj`, dan dokumen PDF**, dengan seluruh proses berat berjalan di latar belakang agar tampilan aplikasi tetap responsif.
 
-> **Versi saat ini:** `14.9.9.12`
+> **Versi saat ini:** `14.9.9.13`
 
 ![Tampilan Utama Workspace MangaTranslate](docs/images/app_workspace_overview.png)
 
@@ -241,4 +241,4 @@ Setelah perubahan kode selesai dan sebelum commit atau push, naikkan versi aplik
 
 ## Pengembangan Rust opsional
 
-[Petunjuk build, pengujian QC, dan cara menonaktifkan Rust](docs/RUST_BASELINE.md). Pemrosesan halaman masih memakai Python.
+[Petunjuk build, pengujian QC, dan cara menonaktifkan Rust](docs/RUST_BASELINE.md). Batch 2 menambahkan modul geometri dan tata letak Rust opsional (`MANGATRANSLATE_DISABLE_RUST_GEOMETRY=1`) dengan fallback Python otomatis.

@@ -1084,16 +1084,29 @@ class TranslateMixin:
         if (width and settings.get('orientation_mode', 'horizontal') == 'horizontal'
                 and settings.get('auto_font_size', SETTINGS.get('typeset', {}).get('auto_font_size', True))):
             # Limit the em to 3.2% of a page, independent of display scaling.
+            from src.core import rust_geometry as _rg
             dpi = QGuiApplication.primaryScreen().logicalDotsPerInchY()
-            readable_pt = width * 0.021 * 72 / dpi
-            settings = dict(settings, full_page_max_pt=min(64.0, max(7.0, width * 0.032 * 72 / dpi)))
             rect = area_payload['rect']
+            raw_margins = dict(settings.get('margins') or {})
+            readable_pt, full_page_max_pt, padded = _rg.compute_full_page_typography_limits(
+                width,
+                dpi,
+                rect.width(),
+                rect.height(),
+                polygon is not None,
+                (
+                    raw_margins.get('left', 0),
+                    raw_margins.get('right', 0),
+                    raw_margins.get('top', 0),
+                    raw_margins.get('bottom', 0),
+                ),
+            )
+            settings = dict(settings, full_page_max_pt=full_page_max_pt)
             if polygon is not None and min(rect.width(), rect.height()) >= 80:
                 # Keep the renderer's wrap width inside curved bubble edges.
-                margins = dict(settings.get('margins') or {})
-                for edge in ('left', 'right', 'top', 'bottom'):
-                    margins[edge] = max(margins.get(edge, 0), round(min(rect.width(), rect.height()) * 0.05))
-                settings['margins'] = margins
+                ml, mr, mt, mb = padded
+                raw_margins.update(left=ml, right=mr, top=mt, bottom=mb)
+                settings['margins'] = raw_margins
         def compose(value):
             if value and any(c in value for c in '—「」『』'):
                 font = QRawFont.fromFont(settings['font'])
@@ -1130,9 +1143,10 @@ class TranslateMixin:
                     probe.setTextWidth(available_w)
                     if probe.size().height() > available_h or probe.idealWidth() > available_w:
                         area.apply_point_size(original_pt)
+                from src.core import rust_geometry as _rg
                 doc = self._create_document_from_segments(area)
                 doc.setTextWidth(available_w)
-                if doc.size().height() > available_h or doc.size().width() > available_w + 1:
+                if _rg.check_text_overflow(doc.size().width(), doc.size().height(), available_w, available_h, 1.0):
                     warnings.append(FullPageBatchText.QC_OVERFLOW)
             if area.get_font().pointSizeF() < readable_pt:
                 warnings.append(FullPageBatchText.QC_SMALL)

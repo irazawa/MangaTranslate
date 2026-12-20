@@ -377,30 +377,23 @@ def layout_vertical_upright_columns(
 
 def _compute_usable_text_box(rect, margins=None, fill_ratio=0.84, text_len=0):
     """Return usable (width, height) after subtracting margins and density-aware inset."""
+    from src.core import rust_geometry as _rg
     qrect = QRectF(to_qrect(rect)) if not isinstance(rect, (QRect, QRectF)) else QRectF(rect)
     if margins and isinstance(margins, dict):
-        qrect = qrect.adjusted(
+        margin_tuple = (
             float(margins.get('left', 0) or 0),
             float(margins.get('top', 0) or 0),
-            -float(margins.get('right', 0) or 0),
-            -float(margins.get('bottom', 0) or 0),
+            float(margins.get('right', 0) or 0),
+            float(margins.get('bottom', 0) or 0),
         )
-    rw = max(1.0, float(qrect.width()))
-    rh = max(1.0, float(qrect.height()))
-    if text_len > 0:
-        area_px = rw * rh
-        density = float(text_len) / max(1.0, area_px / 100.0)
-        base_ratio = max(float(fill_ratio), 0.88)
-        density_boost = min(0.08, max(0.0, (density - 0.18) * 0.12))
-        small_box_boost = 0.04 if min(rw, rh) < 90.0 else (0.02 if min(rw, rh) < 130.0 else 0.0)
-        ratio = max(0.5, min(0.96, base_ratio + density_boost + small_box_boost))
-        avail_w = min(max(4.0, rw - 3.0), rw * ratio) if rw >= 36.0 else max(4.0, rw - 3.0)
-        avail_h = min(max(4.0, rh - 3.0), rh * ratio) if rh >= 36.0 else max(4.0, rh - 3.0)
     else:
-        ratio = max(0.5, min(1.0, float(fill_ratio)))
-        avail_w = rw * ratio if rw >= 36.0 else max(4.0, rw - 4.0)
-        avail_h = rh * ratio if rh >= 36.0 else max(4.0, rh - 4.0)
-    return avail_w, avail_h
+        margin_tuple = (0.0, 0.0, 0.0, 0.0)
+    return _rg.compute_usable_text_box(
+        (float(qrect.x()), float(qrect.y()), float(qrect.width()), float(qrect.height())),
+        margins=margin_tuple,
+        fill_ratio=float(fill_ratio),
+        text_len=int(text_len),
+    )
 
 
 def compute_auto_font_size(
@@ -437,22 +430,10 @@ def compute_auto_font_size(
     max_h = avail_w if is_vertical else avail_h
 
     # Short 1-2 word exclamations ("NO,", "TIDAK", "DRAIN!") shouldn't blow up to poster size inside big bubbles.
-    area_px = avail_w * avail_h
-    px_per_char = area_px / max(1, compact_len)
-    minor_dim = min(avail_w, avail_h)
-    major_dim = max(avail_w, avail_h)
-    if compact_len <= 6:
-        eff_max = max(float(min_pt), min(float(max_pt), max(14.0, minor_dim * 0.20)))
-    elif compact_len <= 12:
-        eff_max = max(float(min_pt), min(float(max_pt), max(15.5, minor_dim * 0.27)))
-    else:
-        eff_max = max(float(min_pt), min(float(max_pt), max(18.0, major_dim * 0.34)))
-    eff_min = min(float(min_pt), eff_max)
-
-    high_density = (compact_len >= 18 and px_per_char < 340.0)
-    word_tol = 1.05 if high_density else 1.02
-    width_tol = 1.05 if high_density else 1.03
-    height_tol = 1.03 if high_density else 1.00
+    from src.core import rust_geometry as _rg
+    eff_min, eff_max, word_tol, width_tol, height_tol = _rg.compute_auto_font_bounds(
+        avail_w, avail_h, compact_len, min_pt=float(min_pt), max_pt=float(max_pt)
+    )
 
     probe_font = QFont(base_font) if base_font is not None else QFont('Arial')
     probe_font.setPointSizeF(10.0)
@@ -529,15 +510,11 @@ def adapt_rect_for_text_density(
     if h < 12 or w < 12:
         return qrect
 
+    from src.core import rust_geometry as _rg
     compact_len = len(re.sub(r'\s+', '', clean_text))
     words = clean_text.split()
     max_word_len = max((len(wd) for wd in words), default=0)
-    if compact_len <= 18:
-        target_pt = 12.8
-    elif compact_len <= 36:
-        target_pt = 12.0
-    else:
-        target_pt = 11.5
+    target_pt, min_w_for_word, ideal_area = _rg.compute_density_expansion_targets(compact_len, max_word_len)
 
     cur_pt = compute_auto_font_size(
         qrect,
@@ -551,11 +528,6 @@ def adapt_rect_for_text_density(
     )
     if cur_pt >= target_pt:
         return qrect
-
-    char_w = target_pt * 0.88
-    line_h = target_pt * 1.48
-    min_w_for_word = int(math.ceil(max_word_len * char_w + 10))
-    ideal_area = max(compact_len * char_w * line_h * 1.38, min_w_for_word * line_h * 1.7)
 
     max_grow_x = 80
     max_grow_y = 80
@@ -1943,44 +1915,32 @@ class SelectableImageLabel(QLabel):
     def _update_area_polygon_from_delta(self, area, orig_polygon_points, dx, dy):
         if not orig_polygon_points:
             return
+        from src.core import rust_geometry as _rg
         w, h = self._image_dimensions()
-        updated_points = []
-        for pt in orig_polygon_points:
-            new_x = pt.x() + dx
-            new_y = pt.y() + dy
-            if w is not None and w > 0:
-                new_x = max(0.0, min(new_x, w - 1))
-            if h is not None and h > 0:
-                new_y = max(0.0, min(new_y, h - 1))
-            updated_points.append(QPoint(int(round(new_x)), int(round(new_y))))
-        if updated_points:
-            area.polygon = QPolygon(updated_points)
+        pts = [(float(pt.x()), float(pt.y())) for pt in orig_polygon_points]
+        updated = _rg.transform_polygon_delta(pts, dx, dy, img_w=w, img_h=h)
+        if updated:
+            area.polygon = QPolygon([QPoint(x, y) for x, y in updated])
 
     def _update_area_polygon_for_scale(self, area, orig_polygon_points, anchor_point, orig_rect, new_rect):
         if not orig_polygon_points or anchor_point is None:
             return
+        from src.core import rust_geometry as _rg
         w, h = self._image_dimensions()
-        orig_width = max(1.0, float(orig_rect.width()))
-        orig_height = max(1.0, float(orig_rect.height()))
-        new_width = max(1.0, float(new_rect.width()))
-        new_height = max(1.0, float(new_rect.height()))
-        scale_x = new_width / orig_width
-        scale_y = new_height / orig_height
-        anchor_x = anchor_point.x()
-        anchor_y = anchor_point.y()
-        updated_points = []
-        for pt in orig_polygon_points:
-            vec_x = pt.x() - anchor_x
-            vec_y = pt.y() - anchor_y
-            new_x = anchor_x + vec_x * scale_x
-            new_y = anchor_y + vec_y * scale_y
-            if w is not None and w > 0:
-                new_x = max(0.0, min(new_x, w - 1))
-            if h is not None and h > 0:
-                new_y = max(0.0, min(new_y, h - 1))
-            updated_points.append(QPoint(int(round(new_x)), int(round(new_y))))
-        if updated_points:
-            area.polygon = QPolygon(updated_points)
+        pts = [(float(pt.x()), float(pt.y())) for pt in orig_polygon_points]
+        updated = _rg.transform_polygon_scale(
+            pts,
+            anchor_point.x(),
+            anchor_point.y(),
+            orig_rect.width(),
+            orig_rect.height(),
+            new_rect.width(),
+            new_rect.height(),
+            img_w=w,
+            img_h=h,
+        )
+        if updated:
+            area.polygon = QPolygon([QPoint(x, y) for x, y in updated])
 
     def _build_local_transforms(self, area):
         rotation = area.get_rotation() if hasattr(area, 'get_rotation') else float(getattr(area, 'rotation', 0.0))
