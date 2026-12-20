@@ -23,3 +23,36 @@ Pengukuran terpisah satu kali di CPU, termasuk pemuatan model pertama. RF-DETR d
 
 - RF-DETR 13,648 / 4,723 / 5,650 / 5,589 / 5,295 / 5,682 / 5,764 / 4,696 / 4,562 / 5,087
 - Pembersihan 3,689 / 0,041 / 0,066 / 0,989 / 0,049 / 0,060 / 0,059 / 0,040 / 0,552 / 1,083
+
+## Ekstensi Windows opsional
+
+Batch 1 hanya memeriksa modul saat startup. Pemrosesan halaman tetap di Python. Pasang toolchain Rust dan maturin di lingkungan pengembangan. Pengujian lokal memakai Rust 1.100.0 stable-x86_64-pc-windows-gnu, GCC, dlltool dan maturin 1.16.0. Dari root proyek di PowerShell dengan venv aktif, jalankan perintah berikut.
+
+```powershell
+venv\Scripts\python.exe -m pip install "maturin>=1.9.4,<2"
+venv\Scripts\maturin.exe develop --release --locked --manifest-path rust_core\Cargo.toml
+venv\Scripts\python.exe -c "from src.core.rust_bridge import get_rust_backend_status as status; print(status()); assert status()['state']=='ready'"
+venv\Scripts\python.exe -m pytest rust_core\test_bridge.py -q
+```
+
+Untuk menguji wheel, gunakan `maturin build --release --locked --manifest-path rust_core\Cargo.toml --interpreter venv\Scripts\python.exe` lalu pasang wheel yang cocok dari rust_core/target/wheels ke venv yang sama.
+
+Status startup dicatat sebagai Rust extension. Nilai ready berarti API versi 1 merespons health_check. Nilai missing, incompatible, unhealthy, broken atau disabled mempertahankan Python. Probe tersimpan selama proses berjalan. Mulai ulang setelah mengganti wheel.
+
+```powershell
+$env:MANGATRANSLATE_DISABLE_RUST = "1"
+venv\Scripts\python.exe main.py
+Remove-Item Env:MANGATRANSLATE_DISABLE_RUST
+```
+
+Untuk modul yang kelak memakai rust_enabled("geometry"), gunakan MANGATRANSLATE_DISABLE_RUST_GEOMETRY=1. Sakelar global selalu diutamakan. Belum ada fungsi geometri Rust pada tahap ini.
+
+## Membandingkan hasil
+
+Berkas benchmarks/qc_python.json berisi sidik hasil Python untuk arsip di atas. Untuk masukan atau lingkungan lain, buat acuan baru dari checkpoint/batch-0. Gunakan versi font, DPI, pustaka gambar dan pengaturan yang sama. Perbedaan byte WebP dapat berasal dari versi encoder.
+
+```powershell
+venv\Scripts\python.exe benchmarks\compare_qc.py benchmarks\qc_python.json "$env:TEMP\qc-python-01\results.json"
+```
+
+Perintah akan keluar dengan kode gagal dan menyebut halaman serta kolom yang berubah. Untuk membandingkan beberapa percobaan, tambahkan jalur results.json lain di akhir perintah.

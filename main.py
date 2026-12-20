@@ -1,4 +1,4 @@
-# Manga OCR & Typeset Tool v14.9.9.4
+# Manga OCR & Typeset Tool v14.9.9.12
 import os
 import sys
 import traceback
@@ -106,6 +106,8 @@ def main():
     pass
 
     try:
+        from src.core.rust_bridge import get_rust_backend_status
+        print("Rust extension", get_rust_backend_status())
         window = MangaOCRApp(startup_status_callback=splash.set_status)
         if os.path.exists(icon_path):
             window.setWindowIcon(QIcon(icon_path))

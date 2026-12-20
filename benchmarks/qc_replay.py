@@ -16,6 +16,7 @@ import cv2
 import psutil
 from PyQt5.QtGui import QColor, QFontDatabase, QImage, QPainter, QPolygon
 from PyQt5.QtWidgets import QApplication
+from src.core.rust_bridge import get_rust_backend_status
 from src.core.project_archive import read_project_archive, write_project_archive, decode_cleaned_image
 from src.ui.main_window import MangaOCRApp, FullPageTranslateWorker, TypesetArea
 
@@ -89,13 +90,14 @@ def main(project, output):
     app = QApplication([])
     if QFontDatabase.addApplicationFont("src/fonts/CC Wild Words Roman.ttf") < 0:
         raise RuntimeError("Missing QC font")
+    extension = get_rust_backend_status()
     window = MangaOCRApp()
     window.autosave_timer.stop()
     window.autosave_enabled = False
     window.show()
     app.processEvents()
     process = psutil.Process()
-    result = dict(startup_s=perf_counter() - started, dpi=window.logicalDpiX(),
+    result = dict(extension=extension, startup_s=perf_counter() - started, dpi=window.logicalDpiX(),
                   idle_mib=process.memory_info().rss / 2**20, runs_ms=[])
     result["pages"], _ = replay(window, project, output)
     for _ in range(5):

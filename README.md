@@ -4,7 +4,7 @@
 
 Aplikasi ini mendukung input **gambar satuan, folder chapter, file proyek `.manga_proj`, dan dokumen PDF**, dengan seluruh proses berat berjalan di latar belakang agar tampilan aplikasi tetap responsif.
 
-> **Versi saat ini:** `14.9.9.11`
+> **Versi saat ini:** `14.9.9.12`
 
 ![Tampilan Utama Workspace MangaTranslate](docs/images/app_workspace_overview.png)
 
@@ -238,3 +238,7 @@ $env:QT_QPA_PLATFORM="offscreen"; venv\Scripts\python.exe -m pytest tests -v
 ### Aturan Sinkronisasi Versi
 
 Setelah perubahan kode selesai dan sebelum commit atau push, naikkan versi aplikasi pada `src/core/app_info.py` (`APP_VERSION`), lalu sinkronkan teks versi di header file, `README.md`, dan dokumentasi proyek bila relevan. Jangan ubah `schema_version` kecuali struktur format file `.manga_proj` ikut berubah.
+
+## Pengembangan Rust opsional
+
+[Petunjuk build, pengujian QC, dan cara menonaktifkan Rust](docs/RUST_BASELINE.md). Pemrosesan halaman masih memakai Python.
