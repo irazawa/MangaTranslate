@@ -26,16 +26,17 @@ Pengukuran terpisah satu kali di CPU, termasuk pemuatan model pertama. RF-DETR d
 
 ## Ekstensi Windows opsional
 
-Batch 1 menyiapkan pemeriksaan modul saat startup (`API_VERSION = 1`). Batch 2 (`v14.9.9.13`, `mangatranslate_rs 0.2.0`) menambahkan modul geometri & tata letak opsional (`rust_core/src/geometry/`, `src/core/rust_geometry.py`). Batch 3 (`v14.9.9.14`, `mangatranslate_rs 0.3.0`) menambahkan modul pengolahan mask & persiapan inpainting opsional (`rust_core/src/imaging/`, `src/core/rust_imaging.py`) menggunakan zero-copy `PyBuffer<u8>`, `BitGrid` `u64`, scanline flood-fill, dan `RleComponents` 8-way CCL. RF-DETR, Big-LaMa, rendering font Qt, penyimpanan proyek, serta konversi warna/padding SIMD OpenCV/NumPy tetap di Python. Pasang toolchain Rust dan maturin di lingkungan pengembangan. Pengujian lokal memakai Rust 1.100.0 stable-x86_64-pc-windows-gnu, GCC, dlltool dan maturin 1.16.0. Dari root proyek di PowerShell dengan venv aktif (`$env:VIRTUAL_ENV = (Resolve-Path 'venv').Path`), jalankan perintah berikut.
+Batch 1 menyiapkan pemeriksaan modul saat startup (`API_VERSION = 1`). Batch 2 (`v14.9.9.13`, `mangatranslate_rs 0.2.0`) menambahkan modul geometri & tata letak opsional (`rust_core/src/geometry/`, `src/core/rust_geometry.py`). Batch 3 (`v14.9.9.14`, `mangatranslate_rs 0.3.0`) menambahkan modul pengolahan mask & persiapan inpainting opsional (`rust_core/src/imaging/`, `src/core/rust_imaging.py`) menggunakan zero-copy `PyBuffer<u8>`, `BitGrid` `u64`, scanline flood-fill, dan `RleComponents` 8-way CCL. Batch 4 (`v14.9.9.15`, `mangatranslate_rs 0.4.0`) menambahkan modul selisih & komposit `cleaned_patch` opsional (`rust_core/src/project/`, `src/core/rust_project.py`), perlindungan penulis tunggal & pembatalan atomik di `src/core/project_archive.py` (format arsip v5 tetap di Python), paralelisasi terbatas `QImage.save` di `BatchSaveWorker` (render `QPainter` tetap berurutan), serta ekspor background atomik PDF/CBZ (`ArchiveExportWorker`, CBZ `ZIP_STORED` default). RF-DETR, Big-LaMa, rendering font Qt, penulis ZIP `.manga_proj` v5, serta konversi warna/padding SIMD OpenCV/NumPy tetap di Python. Pasang toolchain Rust dan maturin di lingkungan pengembangan. Pengujian lokal memakai Rust 1.100.0 stable-x86_64-pc-windows-gnu, GCC, dlltool dan maturin 1.16.0. Dari root proyek di PowerShell dengan venv aktif (`$env:VIRTUAL_ENV = (Resolve-Path 'venv').Path`), jalankan perintah berikut.
 
 ```powershell
 venv\Scripts\python.exe -m pip install "maturin>=1.9.4,<2"
 venv\Scripts\maturin.exe develop --release --locked --manifest-path rust_core\Cargo.toml
 venv\Scripts\python.exe -c "from src.core.rust_bridge import get_rust_backend_status as status; print(status()); assert status()['state']=='ready'"
 cargo test --manifest-path rust_core\Cargo.toml
-venv\Scripts\python.exe -m pytest rust_core\test_bridge.py rust_core\test_geometry.py rust_core\test_imaging.py -q
+venv\Scripts\python.exe -m pytest rust_core\test_bridge.py rust_core\test_geometry.py rust_core\test_imaging.py rust_core\test_project.py -q
 venv\Scripts\python.exe benchmarks\geometry_bench.py
 venv\Scripts\python.exe benchmarks\imaging_bench.py
+venv\Scripts\python.exe benchmarks\project_bench.py
 ```
 
 Untuk menguji wheel, gunakan `maturin build --release --locked --manifest-path rust_core\Cargo.toml --interpreter venv\Scripts\python.exe` lalu pasang wheel yang cocok dari rust_core/target/wheels ke venv yang sama.
@@ -48,7 +49,33 @@ venv\Scripts\python.exe main.py
 Remove-Item Env:MANGATRANSLATE_DISABLE_RUST
 ```
 
-Sakelar per modul: `MANGATRANSLATE_DISABLE_RUST_GEOMETRY=1` dan `MANGATRANSLATE_DISABLE_RUST_IMAGING=1`. Sakelar global selalu diutamakan.
+Sakelar per modul: `MANGATRANSLATE_DISABLE_RUST_GEOMETRY=1`, `MANGATRANSLATE_DISABLE_RUST_IMAGING=1`, dan `MANGATRANSLATE_DISABLE_RUST_PROJECT=1`. Sakelar global selalu diutamakan.
+
+## Hasil Benchmark Batch 4 (Project & Export Engine)
+
+Pengukuran `benchmarks/project_bench.py` (`mangatranslate_rs 0.4.0`, 10 halaman QC, 1 pemanasan + 5 pengulangan, kesetaraan piksel dan byte-exact WebP/PNG terverifikasi sebelum pengukuran):
+
+| Operasi | Python / Serial median ms (rentang) | Rust Hybrid / Paralel median ms (rentang) | Speedup | Status produksi |
+| --- | ---: | ---: | ---: | --- |
+| `build_cleaned_patch_rgba` (10 halaman) | 188,957 (186,592–197,347) | 15,443 (14,885–16,163) | **12,24x** | Aktif Rust |
+| `encode_cleaned_state` (+WebP) | 374,498 (370,765–408,205) | 198,731 (196,617–201,558) | **1,88x** | Aktif Rust + WebP |
+| `apply_cleaned_patch` (10 halaman) | 91,909 (91,456–128,872) | 58,185 (57,465–66,228) | 1,58x | Aktif Rust |
+| `decode_cleaned_image` (+WebP) | 140,557 (137,151–148,459) | 108,579 (105,794–110,880) | 1,29x | Aktif Rust + WebP |
+| `BatchSaveWorker` WEBP q=100 (1w vs 4w) | 2266,670 (2256,395–2384,179) | 1072,452 (1034,127–1094,670) | **2,11x** | Aktif (`deque` pool) |
+| `BatchSaveWorker` PNG (1w vs 4w) | 1362,421 (1343,537–1372,109) | 530,441 (527,283–538,495) | **2,57x** | Aktif (`deque` pool) |
+| `write_typeset_cbz` (`DEFLATED` vs `STORED`) | 100,094 (97,843–108,784) | 9,654 (9,435–10,426) | **10,37x** | Aktif (`ZIP_STORED`) |
+
+Ukuran CBZ 10 halaman QC WebP: `DEFLATED` 4.537.585 B vs `STORED` 4.536.960 B (lebih kecil 625 B karena WebP sudah terkompresi). Seluruh operasi melewati gerbang empiris >= 1,15x.
+
+Pengujian `benchmarks/qc_replay.py` 10 halaman QC Batch 4 (72 area, 1 pemanasan + 5 pengulangan, `QT_QPA_PLATFORM=offscreen`):
+
+| Mode | `startup_s` | RAM idle MiB | RAM puncak MiB | `mask` ms | `layout_draw` ms | `export` ms | `save` ms | `total` ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rust aktif (`0.4.0`) | 2,66 | 309,9 | 368,6 | 94,61 | 358,12 | 2066,75 | 8,88 | 2837,92 |
+| Project nonaktif | 2,64 | 308,6 | 368,1 | 90,18 | 358,07 | 2031,99 | 9,09 | 2833,60 |
+| Rust global nonaktif | 2,70 | 308,5 | 382,9 | 455,78 | 346,19 | 2045,37 | 9,02 | 3211,18 |
+
+*Catatan*: `qc_replay.py` (tidak diubah) memakai `img.save` satu thread dan menyalin ulang `cleaned_patch` existing, sehingga peningkatan Batch 4 terukur penuh pada `benchmarks/project_bench.py`. Seluruh 10 halaman (`count`, `mask`, `layout`, `webp`) identik lintas ketiga mode, 10/10 cocok `Manga/QC_auto/*_typeset.webp` pra-Rust, serta `mask` & `layout` cocok 10/10 terhadap `benchmarks/qc_python.json` (selisih `webp` pada `001.jpg` dan `004.jpg` adalah selisih pra-eksisting sejak `checkpoint/batch-1`).
 
 ## Hasil Benchmark Batch 3 (Image Processing & Inpainting Prep)
 

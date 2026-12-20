@@ -1,5 +1,6 @@
 mod geometry;
 mod imaging;
+mod project;
 
 use pyo3::prelude::*;
 
@@ -15,5 +16,6 @@ fn mangatranslate_rs(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(health_check, module)?)?;
     geometry::register(module)?;
     imaging::register(module)?;
+    project::register(module)?;
     Ok(())
 }

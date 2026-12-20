@@ -511,6 +511,26 @@ class LayersText:
     BTN_CLEAR_ALL = "Hapus Semua"
 
 
+class ExportText:
+    """Centralized copy for PDF/CBZ archive exports."""
+
+    NO_FOLDER_TITLE = "No folder loaded"
+    NO_FOLDER_MSG = "Please load a folder containing images first."
+    NO_TYPESET_TITLE = "No typeset files found"
+    NO_TYPESET_MSG = "No typeset images were found. Please run Batch Save first to generate typeset files."
+    EXPORT_BUSY_TITLE = "Export in progress"
+    EXPORT_BUSY_MSG = "An archive export is already running."
+    STATUS_EXPORTING_FMT = "Exporting to {fmt}... Please wait."
+    STATUS_READY = "Ready"
+    PDF_DONE_TITLE = "PDF exported"
+    PDF_DONE_FMT = "Exported {count} typeset images to {path}"
+    PDF_ERROR_TITLE = "PDF export failed"
+    CBZ_DONE_TITLE = "CBZ exported"
+    CBZ_DONE_FMT = "Exported {count} typeset pages to {path}"
+    CBZ_ERROR_TITLE = "CBZ export failed"
+    EXPORT_CANCELLED_MSG = "Export cancelled."
+
+
 def welcome_subtitle_html() -> str:
     return f"{escape(APP_NAME)} &mdash; v{APP_VERSION}"
 

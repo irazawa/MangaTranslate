@@ -1,4 +1,4 @@
-# Manga OCR & Typeset Tool v14.9.9.14
+# Manga OCR & Typeset Tool v14.9.9.15
 # ==============================
 # ?? Import modul bawaan Python
 # ==============================
@@ -640,6 +640,8 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
 
         self.batch_save_worker = None
         self.batch_save_thread = None
+        self.archive_export_worker = None
+        self.archive_export_thread = None
         self._batch_save_errors = []
         self._batch_save_saved_count = 0
         self.find_replace_worker = None
@@ -7501,6 +7503,25 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
                     if getattr(self.project_save_thread, 'isRunning', lambda: False)():
                         self.project_save_thread.quit()
                         self.project_save_thread.wait()
+                except RuntimeError:
+                    pass
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        # Cancel/wait archive export thread if running
+        try:
+            if getattr(self, 'archive_export_worker', None):
+                try:
+                    self.archive_export_worker.cancel()
+                except Exception:
+                    pass
+            if getattr(self, 'archive_export_thread', None):
+                try:
+                    if getattr(self.archive_export_thread, 'isRunning', lambda: False)():
+                        self.archive_export_thread.quit()
+                        self.archive_export_thread.wait()
                 except RuntimeError:
                     pass
                 except Exception:

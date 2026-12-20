@@ -9,6 +9,9 @@ import json
 import re
 import copy
 import base64
+import threading
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 
 # ==============================
@@ -34,7 +37,14 @@ from src.utils.helpers import *
 from src.utils.geometry import *
 from src.core.models import EnhancedResult
 from src.core.cache import ocr_translation_cache, ResultCache
-from src.core.project_archive import decode_cleaned_image, safe_open_pil, write_project_archive
+from src.core.project_archive import (
+    ProjectWriteCancelledError,
+    decode_cleaned_image,
+    safe_open_pil,
+    write_project_archive,
+    write_typeset_cbz,
+    write_typeset_pdf,
+)
 
 class WorkerSignals(QObject):
     finished = pyqtSignal()      # Sinyal jika proses selesai
@@ -70,6 +80,41 @@ class BatchSaveSignals(WorkerSignals):
     file_saved = pyqtSignal(str)            # Sinyal jika file berhasil disimpan
 
 
+def _atomic_save_qimage(
+    qimage: QImage,
+    target_path: str,
+    fmt: str,
+    quality: int = -1,
+    cancel_check=None,
+) -> bool:
+    """Save a QImage atomically via a unique temp file; returns False if cancelled."""
+    if cancel_check is not None and cancel_check():
+        return False
+    qt_fmt = (fmt or "PNG").upper()
+    if qt_fmt == "JPG":
+        qt_fmt = "JPEG"
+    tmp_path = f"{target_path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        if not qimage.save(tmp_path, qt_fmt, quality):
+            raise Exception(f"Failed to save image to {target_path} as {qt_fmt}")
+        if cancel_check is not None and cancel_check():
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except Exception:
+                pass
+            return False
+        os.replace(tmp_path, target_path)
+        return True
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+        raise
+
+
 # Worker untuk menyimpan project di background agar UI tidak menjadi not responding
 class ProjectSaveWorker(QObject):
     finished = pyqtSignal(bool, str)  # success, message
@@ -82,10 +127,20 @@ class ProjectSaveWorker(QObject):
         self.snapshot = snapshot
         self._is_cancelled = False
 
+    def cancel(self):
+        self._is_cancelled = True
+
     def run(self):
         try:
-            write_project_archive(self.target_path, self.snapshot, convert_legacy=True)
+            write_project_archive(
+                self.target_path,
+                self.snapshot,
+                convert_legacy=True,
+                check_cancel=lambda: bool(self._is_cancelled),
+            )
             self.finished.emit(True, "Project saved.")
+        except ProjectWriteCancelledError:
+            self.finished.emit(False, "Project save cancelled.")
         except Exception as exc:
             self.error.emit(str(exc))
             self.finished.emit(False, f"Failed to save project: {exc}")
@@ -114,24 +169,12 @@ class ImageSaveWorker(QObject):
                 if fmt == 'JPG': fmt = 'JPEG'
             else:
                 fmt = 'PNG'
-        
-        tmp_path = self.target_path + '.tmp'
+
         try:
             # QImage.save is reentrant and can be used from worker thread
-            if not self.qimage.save(tmp_path, fmt, self.quality):
-                raise Exception(f'Failed to save temporary image as {fmt}')
-            
-            if os.path.exists(self.target_path):
-                os.remove(self.target_path)
-            os.replace(tmp_path, self.target_path)
-            
+            _atomic_save_qimage(self.qimage, self.target_path, fmt, self.quality)
             self.finished.emit(True, f"Image saved to:\n{self.target_path}")
         except Exception as exc:
-            try:
-                if os.path.exists(tmp_path):
-                    os.remove(tmp_path)
-            except Exception:
-                pass
             self.error.emit(str(exc))
             self.finished.emit(False, f"Failed to save image: {exc}")
 
@@ -680,8 +723,31 @@ Your final output must ONLY be the translated {target_lang} text, with each tran
             )
 
 # --- Baru: Worker untuk Batch Save ---
+def _resolve_batch_save_workers(max_workers):
+    if max_workers is not None:
+        return max(1, int(max_workers))
+    env_val = os.getenv("MANGATRANSLATE_BATCH_SAVE_WORKERS", "").strip()
+    if env_val:
+        try:
+            parsed = int(env_val)
+            if parsed >= 1:
+                return parsed
+        except ValueError:
+            pass
+    return min(4, os.cpu_count() or 2)
+
+
 class BatchSaveWorker(QObject):
-    def __init__(self, main_app, files_to_save, fmt='PNG', quality=-1, settings=None, typeset_data=None):
+    def __init__(
+        self,
+        main_app,
+        files_to_save,
+        fmt='PNG',
+        quality=-1,
+        settings=None,
+        typeset_data=None,
+        max_workers=None,
+    ):
         super().__init__()
         self.main_app = main_app
         self.files_to_save = files_to_save
@@ -689,76 +755,169 @@ class BatchSaveWorker(QObject):
         self.quality = quality
         self.settings = settings
         self.typeset_data = typeset_data if typeset_data is not None else {}
+        self.max_workers = _resolve_batch_save_workers(max_workers)
         self.signals = BatchSaveSignals()
         self.is_cancelled = False
 
+    def _emit_future_result(self, file_path, future):
+        try:
+            committed = future.result()
+            if committed:
+                self.signals.file_saved.emit(file_path)
+        except Exception as e:
+            self.signals.error.emit(f"Error saving {os.path.basename(file_path)}: {e}")
+
     def run(self):
         total_files = len(self.files_to_save)
-        # Map format to extension
         ext_map = {'PNG': '.png', 'JPG': '.jpg', 'JPEG': '.jpg', 'WEBP': '.webp'}
         out_ext = ext_map.get(self.fmt, '.png')
+        effective_workers = self.max_workers if total_files > 1 else 1
+        cancel_check = lambda: bool(self.is_cancelled)
 
-        for i, file_path in enumerate(self.files_to_save):
-            if self.is_cancelled:
-                break
+        executor = ThreadPoolExecutor(max_workers=effective_workers) if effective_workers > 1 else None
+        in_flight = deque()
+        try:
+            for i, file_path in enumerate(self.files_to_save):
+                if self.is_cancelled:
+                    break
 
-            self.signals.progress.emit(int(((i + 1) / total_files) * 100), f"Saving {os.path.basename(file_path)}...")
-
-            try:
-                # Tentukan nama file output
-                path_part, ext = os.path.splitext(file_path)
-                save_path = f"{path_part}_typeset{out_ext}"
-
-                # Dapatkan data typeset untuk gambar ini
-                data_key = self.main_app.get_current_data_key(path=file_path)
-                typeset_data = self.typeset_data.get(data_key, {'areas': []})
-                areas = typeset_data['areas']
-
-                pil_image = decode_cleaned_image(
-                    typeset_data,
-                    orig_key=data_key,
-                    orig_path=file_path,
+                self.signals.progress.emit(
+                    int(((i + 1) / total_files) * 100),
+                    f"Saving {os.path.basename(file_path)}...",
                 )
-                if pil_image is None:
-                    pil_image = safe_open_pil(file_path)
 
-                # Konversi PIL.Image ke QImage (lebih aman untuk digunakan dari thread)
-                data = pil_image.tobytes('raw', 'RGB')
-                qimage = QImage(data, pil_image.width, pil_image.height, pil_image.width * 3, QImage.Format_RGB888).copy()
-
-                if not areas:
-                    continue # Lewati jika tidak ada yang perlu di-typeset
-
-                # Gambar ulang semua area ke QImage (thread-safe)
-                painter = QPainter()
                 try:
-                    painter.begin(qimage)
-                    painter.setRenderHint(QPainter.Antialiasing, True)
-                    painter.setRenderHint(QPainter.TextAntialiasing, True)
-                    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-                    for area in areas:
-                        # Panggil draw_single_area dengan flag for_saving=True untuk mencegah pembaruan UI
-                        self.main_app.draw_single_area(painter, area, pil_image, for_saving=True, settings=self.settings)
-                finally:
+                    path_part, _ = os.path.splitext(file_path)
+                    save_path = f"{path_part}_typeset{out_ext}"
+
+                    data_key = self.main_app.get_current_data_key(path=file_path)
+                    typeset_data = self.typeset_data.get(data_key, {'areas': []})
+                    areas = typeset_data['areas']
+                    if not areas:
+                        continue  # Lewati jika tidak ada yang perlu di-typeset
+
+                    pil_image = decode_cleaned_image(
+                        typeset_data,
+                        orig_key=data_key,
+                        orig_path=file_path,
+                    )
+                    if pil_image is None:
+                        pil_image = safe_open_pil(file_path)
+
+                    data = pil_image.tobytes('raw', 'RGB')
+                    qimage = QImage(
+                        data,
+                        pil_image.width,
+                        pil_image.height,
+                        pil_image.width * 3,
+                        QImage.Format_RGB888,
+                    ).copy()
+
+                    # Gambar ulang semua area ke QImage secara berurutan (thread-safe terhadap main_app)
+                    painter = QPainter()
                     try:
-                        painter.end()
-                    except Exception:
-                        pass
+                        painter.begin(qimage)
+                        painter.setRenderHint(QPainter.Antialiasing, True)
+                        painter.setRenderHint(QPainter.TextAntialiasing, True)
+                        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+                        for area in areas:
+                            self.main_app.draw_single_area(
+                                painter, area, pil_image, for_saving=True, settings=self.settings
+                            )
+                    finally:
+                        try:
+                            painter.end()
+                        except Exception:
+                            pass
 
-                # Simpan QImage
-                if not qimage.save(save_path, self.fmt, self.quality):
-                    raise Exception(f"Failed to save image to {save_path}")
+                    if self.is_cancelled:
+                        break
 
-                self.signals.file_saved.emit(file_path)
+                    if executor is not None:
+                        fut = executor.submit(
+                            _atomic_save_qimage,
+                            qimage,
+                            save_path,
+                            self.fmt,
+                            self.quality,
+                            cancel_check,
+                        )
+                        in_flight.append((file_path, fut))
+                        while len(in_flight) >= effective_workers:
+                            done_path, done_fut = in_flight.popleft()
+                            self._emit_future_result(done_path, done_fut)
+                    else:
+                        if _atomic_save_qimage(qimage, save_path, self.fmt, self.quality, cancel_check):
+                            self.signals.file_saved.emit(file_path)
 
-            except Exception as e:
-                self.signals.error.emit(f"Error saving {os.path.basename(file_path)}: {e}")
-                continue
+                except Exception as e:
+                    self.signals.error.emit(f"Error saving {os.path.basename(file_path)}: {e}")
+                    continue
+
+            if self.is_cancelled:
+                for _, fut in in_flight:
+                    fut.cancel()
+            while in_flight:
+                done_path, done_fut = in_flight.popleft()
+                if done_fut.cancelled():
+                    continue
+                self._emit_future_result(done_path, done_fut)
+        finally:
+            if executor is not None:
+                executor.shutdown(wait=True)
 
         self.signals.finished.emit()
 
     def cancel(self):
         self.is_cancelled = True
+
+
+class ArchiveExportWorker(QObject):
+    """Background worker for atomic PDF/CBZ export of typeset pages."""
+
+    progress = pyqtSignal(int, str)
+    finished = pyqtSignal(bool, str, str, int)  # success, fmt_kind, target_path/msg, page_count
+    error = pyqtSignal(str)
+
+    def __init__(self, fmt_kind: str, image_files: list[str], target_path: str, *, safe_path_fn=None):
+        super().__init__()
+        self.fmt_kind = fmt_kind.upper()
+        self.image_files = list(image_files)
+        self.target_path = target_path
+        self.safe_path_fn = safe_path_fn
+        self._is_cancelled = False
+
+    def cancel(self):
+        self._is_cancelled = True
+
+    def run(self):
+        cancel_check = lambda: bool(self._is_cancelled)
+        progress_cb = lambda pct, msg: self.progress.emit(int(pct), str(msg))
+        try:
+            if self.fmt_kind == "PDF":
+                count = write_typeset_pdf(
+                    self.image_files,
+                    self.target_path,
+                    progress_cb=progress_cb,
+                    check_cancel=cancel_check,
+                    safe_path_fn=self.safe_path_fn,
+                )
+            elif self.fmt_kind == "CBZ":
+                count = write_typeset_cbz(
+                    self.image_files,
+                    self.target_path,
+                    progress_cb=progress_cb,
+                    check_cancel=cancel_check,
+                    safe_path_fn=self.safe_path_fn,
+                )
+            else:
+                raise ValueError(f"Unsupported archive export format: {self.fmt_kind}")
+            self.finished.emit(True, self.fmt_kind, self.target_path, count)
+        except ProjectWriteCancelledError:
+            self.finished.emit(False, self.fmt_kind, "Export cancelled.", 0)
+        except Exception as exc:
+            self.error.emit(str(exc))
+            self.finished.emit(False, self.fmt_kind, str(exc), 0)
 
 
 def run_iopaint_inpaint(pil_image, pil_mask, server_url=None, timeout=None, ldm_steps=20):

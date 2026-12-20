@@ -6,6 +6,9 @@ atribut yang dibuat di MangaOCRApp.__init__.
 """
 
 from src.ui.main_window_mixins._imports import *  # noqa: F401,F403
+from src.core.project_archive import collect_typeset_export_files
+from src.core.workers import ArchiveExportWorker
+from src.ui.texts import ExportText
 
 
 class ProjectioMixin:
@@ -53,6 +56,16 @@ class ProjectioMixin:
                     self.current_project_path, _ = self._make_project_file_path()
 
                 if self.current_project_path:
+                    save_thread = getattr(self, 'project_save_thread', None)
+                    save_worker = getattr(self, 'project_save_worker', None)
+                    if save_thread is not None:
+                        try:
+                            if save_thread.isRunning():
+                                if save_worker is not None and hasattr(save_worker, 'cancel'):
+                                    save_worker.cancel()
+                                save_thread.wait(3000)
+                        except RuntimeError:
+                            pass
                     snapshot = self._build_project_snapshot(copy_metadata=False)
                     target_dir = os.path.dirname(self.current_project_path) or self.project_dir
                     if target_dir:
@@ -62,6 +75,7 @@ class ProjectioMixin:
                         snapshot,
                         convert_legacy=False,
                         pdf_document=getattr(self, 'pdf_document', None),
+                        wait_timeout=3.0,
                     )
         except Exception as e:
             print(f"Error in emergency save: {e}", file=sys.stderr)
@@ -907,6 +921,15 @@ class ProjectioMixin:
         warnings = []
         # Auto-save current project before switching
         self.save_project(is_auto=True)
+        save_thread = getattr(self, 'project_save_thread', None)
+        cur_proj = getattr(self, 'current_project_path', None)
+        if save_thread is not None and cur_proj:
+            try:
+                same_target = os.path.normcase(os.path.abspath(cur_proj)) == os.path.normcase(os.path.abspath(file_path))
+                if same_target and save_thread.isRunning():
+                    save_thread.wait(2000)
+            except RuntimeError:
+                pass
 
         # Hapus watcher lama
         if self.project_dir and self.project_dir in self.file_watcher.directories():
@@ -1066,7 +1089,7 @@ class ProjectioMixin:
         if not is_auto:
             if success:
                 self.show_toast("Project saved", message, kind="success")
-            else:
+            elif message != "Project save cancelled.":
                 self.show_banner("project-save-error", "Project save failed", message, kind="error")
 
     def _on_save_thread_finished(self):
@@ -1415,98 +1438,112 @@ class ProjectioMixin:
 
         self.show_toast("Pricing updated", "Harga model dan limit RPM/RPD berhasil diperbarui.", kind="success")
 
+    def _start_archive_export(self, fmt_kind: str, image_files: list[str], target_path: str):
+        existing_thread = getattr(self, 'archive_export_thread', None)
+        if existing_thread is not None:
+            try:
+                if existing_thread.isRunning():
+                    self.show_toast(
+                        ExportText.EXPORT_BUSY_TITLE,
+                        ExportText.EXPORT_BUSY_MSG,
+                        kind="info",
+                    )
+                    return False
+            except RuntimeError:
+                pass
+
+        self.statusBar().showMessage(ExportText.STATUS_EXPORTING_FMT.format(fmt=fmt_kind))
+        self.overall_progress_bar.setVisible(True)
+        self.overall_progress_bar.setValue(0)
+
+        worker = ArchiveExportWorker(
+            fmt_kind,
+            image_files,
+            target_path,
+            safe_path_fn=self._get_safe_path,
+        )
+        thread = QThread()
+        worker.moveToThread(thread)
+
+        worker.progress.connect(self.update_overall_progress)
+        worker.finished.connect(self._on_archive_export_finished)
+        worker.error.connect(self._on_archive_export_error)
+        worker.finished.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(self._on_archive_export_thread_finished)
+
+        self.archive_export_worker = worker
+        self.archive_export_thread = thread
+        thread.started.connect(worker.run)
+        thread.start()
+        return True
+
+    def _on_archive_export_error(self, msg: str):
+        self._last_archive_export_error = msg
+
+    def _on_archive_export_finished(self, success: bool, fmt_kind: str, target_or_msg: str, count: int):
+        self.overall_progress_bar.setVisible(False)
+        self.statusBar().showMessage(ExportText.STATUS_READY, 3000)
+        if success:
+            if fmt_kind == "PDF":
+                self.show_toast(
+                    ExportText.PDF_DONE_TITLE,
+                    ExportText.PDF_DONE_FMT.format(count=count, path=target_or_msg),
+                    kind="success",
+                    timeout_ms=5000,
+                )
+            else:
+                self.show_toast(
+                    ExportText.CBZ_DONE_TITLE,
+                    ExportText.CBZ_DONE_FMT.format(count=count, path=target_or_msg),
+                    kind="success",
+                    timeout_ms=5000,
+                )
+        elif target_or_msg != ExportText.EXPORT_CANCELLED_MSG:
+            key = "pdf-export-error" if fmt_kind == "PDF" else "cbz-export-error"
+            title = ExportText.PDF_ERROR_TITLE if fmt_kind == "PDF" else ExportText.CBZ_ERROR_TITLE
+            self.show_banner(key, title, target_or_msg, kind="error")
+
+    def _on_archive_export_thread_finished(self):
+        self.archive_export_thread = None
+        self.archive_export_worker = None
+
     def export_to_pdf(self):
         if not self.project_dir:
-            self.show_banner("export-no-folder", "No folder loaded", "Please load a folder containing images first.", kind="warning")
+            self.show_banner("export-no-folder", ExportText.NO_FOLDER_TITLE, ExportText.NO_FOLDER_MSG, kind="warning")
             return
 
-        image_files_to_export = []
-        for file_path in self.image_files:
-            if "_typeset" in file_path.lower():
-                continue
-
-            path_part, ext = os.path.splitext(file_path)
-            typeset_path = f"{path_part}_typeset.png"
-
-            if os.path.exists(typeset_path):
-                image_files_to_export.append(typeset_path)
-
+        image_files_to_export = collect_typeset_export_files(self.image_files)
         if not image_files_to_export:
-            self.show_banner("export-no-typeset-files", "No typeset files found", "No '_typeset.png' files were found in the current folder to export.", kind="warning")
+            self.show_banner("export-no-typeset-files", ExportText.NO_TYPESET_TITLE, ExportText.NO_TYPESET_MSG, kind="warning")
             return
 
         folder_name = os.path.basename(self.project_dir)
         save_suggestion = os.path.join(self.project_dir, f"{folder_name}_typeset.pdf")
 
         pdf_path, _ = QFileDialog.getSaveFileName(self, "Save Typeset PDF As", save_suggestion, "PDF Files (*.pdf)")
-        if not pdf_path: return
+        if not pdf_path:
+            return
 
-        def natural_sort_key(s):
-            return [int(text) if text.isdigit() else text.lower() for text in re.split('([0-9]+)', os.path.basename(s))]
-
-        image_files_to_export.sort(key=natural_sort_key)
-
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        self.statusBar().showMessage("Exporting to PDF... Please wait.")
-
-        try:
-            images_pil = []
-            for i, f in enumerate(image_files_to_export):
-                self.overall_progress_bar.setVisible(True)
-                self.update_overall_progress(int((i/len(image_files_to_export))*100), f"Converting {os.path.basename(f)}...")
-                img = Image.open(self._get_safe_path(f)).convert("RGB")
-                images_pil.append(img)
-
-            if images_pil:
-                self.update_overall_progress(100, "Saving PDF...")
-                images_pil[0].save(self._get_safe_path(pdf_path), "PDF", resolution=100.0, save_all=True, append_images=images_pil[1:])
-                self.show_toast("PDF exported", f"Exported {len(images_pil)} typeset images to {pdf_path}", kind="success", timeout_ms=5000)
-            else:
-                raise Exception("No images could be processed.")
-
-        except Exception as e:
-            self.show_banner("pdf-export-error", "PDF export failed", str(e), kind="error")
-        finally:
-            QApplication.restoreOverrideCursor() # DIUBAH: hapus argumen
-            self.overall_progress_bar.setVisible(False)
-            self.statusBar().showMessage("Ready", 3000)
+        self._start_archive_export("PDF", image_files_to_export, pdf_path)
 
     def export_to_cbz(self):
         """Export semua halaman yang sudah di-typeset ke format CBZ (Comic Book Zip)."""
         if not self.project_dir:
-            self.show_banner("export-no-folder", "No folder loaded", "Please load a folder containing images first.", kind="warning")
+            self.show_banner("export-no-folder", ExportText.NO_FOLDER_TITLE, ExportText.NO_FOLDER_MSG, kind="warning")
             return
 
-        import zipfile
-
-        # Kumpulkan file yang sudah di-typeset
-        image_files_to_export = []
-        for file_path in self.image_files:
-            if "_typeset" in file_path.lower():
-                continue
-            path_part, _ = os.path.splitext(file_path)
-            for ext in ('_typeset.png', '_typeset.webp', '_typeset.jpg'):
-                typeset_path = f"{path_part}{ext}"
-                if os.path.exists(typeset_path):
-                    image_files_to_export.append(typeset_path)
-                    break
-
+        image_files_to_export = collect_typeset_export_files(self.image_files)
         if not image_files_to_export:
             self.show_banner(
                 "export-no-typeset-files",
-                "No typeset files found",
-                "No typeset images were found. Please run Batch Save first to generate typeset files.",
+                ExportText.NO_TYPESET_TITLE,
+                ExportText.NO_TYPESET_MSG,
                 kind="warning",
             )
             return
 
-        # Urutkan secara natural (1, 2, 10 bukan 1, 10, 2)
-        def natural_sort_key(s):
-            return [int(t) if t.isdigit() else t.lower()
-                    for t in re.split('([0-9]+)', os.path.basename(s))]
-        image_files_to_export.sort(key=natural_sort_key)
-
-        # Dialog simpan
         folder_name = os.path.basename(self.project_dir)
         save_suggestion = os.path.join(self.project_dir, f"{folder_name}_typeset.cbz")
         cbz_path, _ = QFileDialog.getSaveFileName(
@@ -1514,35 +1551,7 @@ class ProjectioMixin:
         if not cbz_path:
             return
 
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        self.statusBar().showMessage("Exporting to CBZ... Please wait.")
-        self.overall_progress_bar.setVisible(True)
-
-        try:
-            with zipfile.ZipFile(self._get_safe_path(cbz_path), 'w', zipfile.ZIP_DEFLATED) as zf:
-                total = len(image_files_to_export)
-                for i, img_path in enumerate(image_files_to_export):
-                    self.update_overall_progress(
-                        int(((i + 1) / total) * 100),
-                        f"Adding {os.path.basename(img_path)}..."
-                    )
-                    # Tambahkan file ke zip dengan nama yang berurutan
-                    arcname = f"{i + 1:04d}_{os.path.basename(img_path)}"
-                    zf.write(self._get_safe_path(img_path), arcname)
-
-            self.show_toast(
-                "CBZ exported",
-                f"Exported {len(image_files_to_export)} typeset pages to {cbz_path}",
-                kind="success",
-                timeout_ms=5000,
-            )
-
-        except Exception as e:
-            self.show_banner("cbz-export-error", "CBZ export failed", str(e), kind="error")
-        finally:
-            QApplication.restoreOverrideCursor()
-            self.overall_progress_bar.setVisible(False)
-            self.statusBar().showMessage("Ready", 3000)
+        self._start_archive_export("CBZ", image_files_to_export, cbz_path)
 
     def check_if_saved(self, file_path):
         path_part, ext = os.path.splitext(file_path)
