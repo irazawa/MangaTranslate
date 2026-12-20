@@ -4,7 +4,7 @@
 
 Aplikasi ini mendukung input **gambar satuan, folder chapter, file proyek `.manga_proj`, dan dokumen PDF**, dengan seluruh proses berat berjalan di latar belakang agar tampilan aplikasi tetap responsif.
 
-> **Versi saat ini:** `14.9.9.9`
+> **Versi saat ini:** `14.9.9.11`
 
 ![Tampilan Utama Workspace MangaTranslate](docs/images/app_workspace_overview.png)
 
@@ -68,6 +68,12 @@ Cara paling cepat untuk menerjemahkan satu halaman penuh (atau banyak halaman se
 3. Pilih **Scope** (`Halaman saat ini`, `Halaman terpilih`, atau `Seluruh proyek`).
 4. Pastikan **Inpaint Model (Full & Brush)** sudah bertanda hijau (`Big-LaMa (Built-in) · Siap`). Jika model belum diunduh, tombol **Unduh** muncul otomatis tepat di bawah pilihan model.
 5. Klik tombol jalankan Full-Page Translate, lalu tunggu progres selesai — aplikasi akan mendeteksi balon, membaca teks, menghapus tulisan lama, menerjemahkan, dan menata teks barunya secara otomatis.
+
+**QC otomatis** berjalan saat Full-Page Translate. Dalam batch, aplikasi mengikuti urutan halaman untuk memeriksa ejaan nama Jepang yang berulang dan meninjau kembali halaman awal setelah batch selesai. Glosarium pengguna diutamakan. Saat Auto Font Size aktif, aplikasi juga memeriksa keterbacaan teks horizontal dan memilih versi ringkas jika tersedia dan lebih mudah dibaca.
+
+Tanda kuning **[QC]** menunjukkan area yang masih meragukan. Buka **Proofread / QC Chapter** dan pilih **Peringatan QC otomatis** untuk melihat alasannya. Batch melewati halaman yang sudah memiliki area atau pasangan `_typeset`.
+
+Untuk AI OCR lokal per region, kemiripan karakter Jepang dapat memicu satu pemeriksaan tambahan per halaman. Model OCR menerima potongan terkait dan contoh dialog sebelumnya. Respons terjemahan batch yang kosong atau terpotong dapat dicoba ulang. Permintaan tambahan ke penyedia berbayar memakai saldo API.
 
 > **Tips:** Ingin memproses balon tertentu saja secara manual? Buka tab **OCR**, tekan angka **`9`** (**Click-to-Translate**) lalu cukup klik 1x di dalam balon kata yang diinginkan, atau tekan **`3`** (**Direct OCR Rect**) untuk menarik kotak di area teks mana saja.
 

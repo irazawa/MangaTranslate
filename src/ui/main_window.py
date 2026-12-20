@@ -1,4 +1,4 @@
-# Manga OCR & Typeset Tool v14.9.9.9
+# Manga OCR & Typeset Tool v14.9.9.11
 # ==============================
 # ?? Import modul bawaan Python
 # ==============================
@@ -125,7 +125,10 @@ from src.core.project_archive import (
     write_project_archive,
 )
 from src.core.rfdetr_detector import detect_layout_regions
+from src.core.chapter_terms import ChapterTerms
+from src.ui.texts import FullPageBatchText
 from src.core.prompts import (
+    build_ocr_review_prompt,
     build_batch_page_translate_prompt,
     build_prompt_enhancements as core_build_prompt_enhancements,
     clean_ai_text_output,
@@ -3718,6 +3721,7 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
 
     def _get_page_qc_status(self, file_path: str) -> dict:
         """Compute translation, typeset, and export save QC status for one chapter page."""
+        from src.ui.proofread_dialog import auto_qc_message
         basename = os.path.basename(file_path) if file_path else ""
         key = self.get_current_data_key(path=file_path) if file_path else None
         all_data = getattr(self, "all_typeset_data", {}) or {}
@@ -3736,7 +3740,11 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
         areas = list(getattr(self, "typeset_areas", []) or []) if is_active else list(rec.get("areas", []) or [])
         total_areas = len(areas)
         translated_areas = 0
-        for area in areas:
+        qc_messages = []
+        for index, area in enumerate(areas, 1):
+            warning = auto_qc_message(area)
+            if warning:
+                qc_messages.append(f"#{index}  {warning}")
             txt = (area.get("text", "") if isinstance(area, dict) else getattr(area, "text", "")) or ""
             if txt.strip():
                 translated_areas += 1
@@ -3778,6 +3786,11 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
             f"Status: {label_desc}\n"
             f"Bubbles: {translated_areas}/{total_areas} translated"
         )
+        if qc_messages:
+            dot_color = theme.COLORS["warning"]
+            badge = WorkspaceText.AUTO_QC_BADGE.format(count=len(qc_messages))
+            badge_text = badge if status == "typeset" else f"{badge_text} {badge}"
+            tooltip += "\n" + "\n".join(qc_messages)
         return {
             "status": status,
             "dot_color": dot_color,
@@ -5847,7 +5860,7 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
                 doc_color = area.get_color()
                 
             area_outline_color = area.get_text_outline_color() if hasattr(area, 'get_text_outline_color') else QColor('#000000')
-            if use_auto_color and (area_outline_color.name() == '#000000' or not area_outline_color.isValid()):
+            if use_auto_color and (area_outline_color.name() in ('#000000', doc_color.name()) or not area_outline_color.isValid()):
                 outline_color = self._outline_for_text_color(doc_color)
             else:
                 outline_color = area_outline_color
@@ -8063,6 +8076,7 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
             pdf_page=target_pdf_page,
             page_pil=page_pil,
         )
+        self._full_page_worker.seed_dialogue(self._qc_prior_dialogue(self.current_image_path))
         self._full_page_worker.progress.connect(
             lambda pct, msg: (
                 self.statusBar().showMessage(f"{msg} ({pct}%)"),
@@ -8135,6 +8149,11 @@ class FullPageTranslateWorker(QThread):
         self.target_key = target_key if target_key is not None else image_path
         self.pdf_page = pdf_page
         self._page_pil = page_pil
+        self._chapter = None
+        self._chapter_index = 0
+        self._short = {}
+        self._prior = []
+        self._terms = ChapterTerms(SETTINGS.get('glossary'))
         self.settings = settings
         self.use_ai_vision = use_ai_vision
         self._is_cancelled = False
@@ -8559,6 +8578,13 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
                 return
 
             if created_areas:
+                if self._chapter is not None:
+                    self._chapter._wait_turn(self._chapter_index)
+                if self._is_cancelled:
+                    return
+                self._qc_page(created_areas, cv_image)
+                for payload in created_areas:
+                    payload['page_width'] = pil_image.width
                 self.last_created_areas = list(created_areas)
                 self.finished.emit(created_areas, "Success")
             else:
@@ -8577,6 +8603,88 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
                 pass
             self.last_error = str(e)
             self.error.emit(str(e))
+
+    def seed_dialogue(self, pairs):
+        self._prior = pairs
+        for source, text in pairs:
+            self._terms.check(source, text)
+
+    @staticmethod
+    def _qc_crop(image, area):
+        rect = area['polygon'].boundingRect()
+        return image[max(0, rect.top()-4):rect.bottom()+5, max(0, rect.left()-4):rect.right()+5]
+
+    def _verify_ocr_conflict(self, image, area, conflict, reference):
+        term, previous, example = conflict
+        source = area['original_text']
+        crop = self._qc_crop(image, area)
+        if not crop.size or source.count(term) != 1:
+            return
+        target = self.settings.get('target_lang', 'Indonesian')
+        if reference is not None:
+            h = max(reference.shape[0], crop.shape[0])
+            left = reference.shape[1]
+            pair = np.full((h, left + 16 + crop.shape[1], 3), 255, np.uint8)
+            pair[:reference.shape[0], :left] = reference
+            pair[:, left+7:left+9] = 100
+            pair[:crop.shape[0], left+16:] = crop
+            crop = pair
+        prompt = build_ocr_review_prompt(source, [term, previous], example, target, reference is not None)
+        try:
+            response = self.main_app._call_ai_ocr(
+                cv2.resize(crop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC),
+                self.settings['ocr_ai_provider'], self.settings['ocr_ai_model_id'], review_prompt=prompt)
+            result = json.loads(clean_ai_text_output(response))
+        except Exception:
+            return  # Keep the original and let the local check mark it for review.
+        if not isinstance(result, dict) or result.get('spelling') != previous:
+            return
+        text = result.get('translation')
+        if (not isinstance(text, str) or not text.strip() or len(text) > max(80, 2 * len(area['text']))
+                or (target == 'Indonesian' and re.search(r'[ぁ-ヺ一-鿿]', text))):
+            return
+        area.update(qc_source=source, qc_draft=area['text'], original_text=source.replace(term, previous),
+                    text=self._clean_translated_punctuation(text.strip()))
+
+    def _qc_page(self, areas, image=None):
+        """Check every route, including direct vision and per-balloon fallback."""
+        terms = self._chapter._terms if self._chapter is not None else self._terms
+        can_verify = (image is not None and self.settings.get('ocr_engine') == 'AI_OCR'
+                      and not self.use_ai_vision)
+        for i, area in enumerate(areas):
+            if can_verify and not self._is_cancelled:
+                conflicts = list(terms.ocr_conflicts(area.get('original_text') or ''))
+                if len(conflicts) == 1:
+                    self._verify_ocr_conflict(image, area, conflicts[0], terms.reference_crop(conflicts[0][1]))
+                    can_verify = False
+            source = area.get('original_text') or ''
+            draft = (area.get('text') or '').strip()
+            warnings = []
+            if not draft or draft.startswith('[TRANSLATION ERROR'):
+                area['text'] = source
+                warnings.append(FullPageBatchText.QC_UNTRANSLATED)
+            else:
+                text, warnings = terms.check(source, draft)
+                if image is not None and not warnings and area.get('polygon') and self.settings.get('ocr_engine') == 'AI_OCR':
+                    terms.remember_crop(source, self._qc_crop(image, area))
+                area['text'] = text
+                if text != draft:
+                    area['qc_draft'] = draft
+                if self.settings.get('target_lang', 'Indonesian') == 'Indonesian' and re.search(r'[ぁ-ヺ一-鿿]', text):
+                    warnings.append(FullPageBatchText.QC_UNTRANSLATED)
+                short = self._short.get(i + 1)
+                if short and text == draft and not area.get('qc_source') and not warnings and len(short) < len(text):
+                    # Do not shorten away names or numbers, or introduce source script.
+                    required = re.findall(r'\b[A-Z][a-z]+\b|\d+', text)
+                    if (not re.search(r'[ぁ-ヺ一-鿿]', short)
+                            and all(word in short for word in required if not text.startswith(word) or word.isdigit())):
+                        area['short'] = short
+            if warnings:
+                area['auto_qc'] = warnings
+        if self._chapter is not None:
+            good = [a for a in areas if not a.get('auto_qc')]
+            self._chapter._finish_dialogue(self._chapter_index,
+                [a.get('original_text') for a in good], [a['text'] for a in good])
 
     def _append_ocr_item(self, ocr_items, polygon, raw_text):
         """Bersihkan hasil OCR dan tambahkan ke daftar bila layak diterjemahkan."""
@@ -9010,7 +9118,38 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
                 margins=margins,
                 alignment=alignment,
             )
+            if orientation == 'horizontal' and alignment == 'center':
+                adapted[idx] = self._anchor_bubble_rect(adapted[idx], cleanup_rect)
         return adapted
+
+    @staticmethod
+    def _anchor_bubble_rect(rect, cleanup_rect):
+        """Trim one-sided expansion into a joined lobe without moving the OCR mask."""
+        if cleanup_rect.isEmpty():
+            return rect
+        if not rect.contains(cleanup_rect):
+            # A split through a faded bubble may clip a few pixels of the OCR
+            # box. Trim only the opposite edges, never cross the split.
+            overlap = rect.intersected(cleanup_rect)
+            if overlap.width() * overlap.height() < 0.9 * cleanup_rect.width() * cleanup_rect.height():
+                return rect
+            delta = overlap.center() - rect.center()
+            if abs(delta.x()) > rect.width() * 0.1 and abs(delta.y()) > rect.height() * 0.1:
+                return rect.intersected(rect.translated(delta * 1.5)).united(overlap)
+            return rect
+
+        def trim(before, after, size):
+            # Keep the normal padding on the close side. A narrow source near
+            # one end of the layout usually indicates a connected second lobe.
+            span = size + before + after
+            if min(before, after) * 10 < span or abs(before - after) <= max(size, span // 3):
+                return 0, 0
+            slack = min(before, after) // 4
+            return max(0, before - after - slack), max(0, after - before - slack)
+
+        left, right = trim(cleanup_rect.left() - rect.left(), rect.right() - cleanup_rect.right(), cleanup_rect.width())
+        top, bottom = trim(cleanup_rect.top() - rect.top(), rect.bottom() - cleanup_rect.bottom(), cleanup_rect.height())
+        return rect.adjusted(left, top, -right, -bottom)
 
     def _clamp_expanded_rect_to_bubble_lobe(self, gray, instance, expanded_rect, img_w, img_h):
         """Batasi rect ekspansi ke lebar/tinggi aktual lobus balon pada posisi teks."""
@@ -9062,16 +9201,25 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
         """
         if not texts:
             return []
+        if self._chapter is not None:
+            self._chapter._wait_turn(self._chapter_index)
+            if self._is_cancelled:
+                return []
         ai_model_cfg = self.settings.get('ai_model') or (None, None)
         provider, model_name = ai_model_cfg
         target_lang = self.settings.get('target_lang', 'Indonesian')
         provider_key = get_translate_provider_key(provider) if provider else ''
 
-        if (provider in ('Gemini', 'OpenAI', 'OpenRouter') or provider_key in LOCAL_TRANSLATE_PROVIDERS) and len(texts) > 1:
+        supports_batch = provider in ('Gemini', 'OpenAI', 'OpenRouter') or provider_key in LOCAL_TRANSLATE_PROVIDERS
+        if supports_batch and (len(texts) > 1 or self._chapter is not None or self._prior):
             try:
-                return self._translate_batch_api(texts, provider, model_name, target_lang)
+                translations = self._translate_batch_api(texts, provider, model_name, target_lang)
             except Exception as e:
                 print(f"Batch translate gagal, fallback paralel per balon: {e}")
+            else:
+                if self._chapter is not None:
+                    self._chapter._finish_dialogue(self._chapter_index, texts, translations)
+                return translations
 
         return self._translate_parallel(texts, target_lang, provider, model_name)
 
@@ -9119,6 +9267,7 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
             target_lang,
             self.settings,
             SETTINGS.get('glossary', {}),
+            previous_dialogue=self._chapter._previous_dialogue(self._chapter_index) if self._chapter is not None else self._prior,
         )
 
         response_text = ""
@@ -9169,30 +9318,30 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
                 client = OpenAI(api_key=api_key or 'local', base_url=base_url)
 
             messages = [{"role": "user", "content": prompt}]
-            try:
-                resp = client.chat.completions.create(
-                    model=model_name,
-                    messages=messages,
-                    response_format={"type": "json_object"},
-                    max_tokens=4096,
-                    temperature=0.3
-                )
-            except Exception:
-                resp = client.chat.completions.create(
-                    model=model_name,
-                    messages=messages,
-                    max_tokens=4096,
-                    temperature=0.3
-                )
-            choices = getattr(resp, 'choices', None) or []
-            msg = getattr(choices[0], 'message', None) if choices else None
-            response_text = (getattr(msg, 'content', None) or '') if msg is not None else ''
-            if resp and hasattr(resp, 'usage') and resp.usage:
-                if hasattr(self.main_app, "api_cost_signal"):
+            # Some routes return an empty message or truncated JSON even
+            # with HTTP 200. Retry once with page context before splitting.
+            for attempt in range(2):
+                if self._is_cancelled:
+                    return []
+                options = {} if attempt else {'response_format': {'type': 'json_object'}}
+                try:
+                    resp = client.chat.completions.create(
+                        model=model_name, messages=messages, max_tokens=8192 if attempt else 4096,
+                        temperature=0.2, **options)
+                except Exception:
+                    if attempt:
+                        raise
+                    continue
+                choices = getattr(resp, 'choices', None) or []
+                msg = getattr(choices[0], 'message', None) if choices else None
+                response_text = (getattr(msg, 'content', None) or '') if msg is not None else ''
+                if getattr(resp, 'usage', None) and hasattr(self.main_app, "api_cost_signal"):
                     self.main_app.api_cost_signal.emit(
                         resp.usage.prompt_tokens, resp.usage.completion_tokens,
                         provider, model_name
                     )
+                if response_text and getattr(choices[0], 'finish_reason', None) != 'length':
+                    break
 
         if not response_text:
             raise Exception("Provider tidak mengembalikan respon batch.")
@@ -9246,6 +9395,9 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
                 except (TypeError, ValueError):
                     item_id = idx + 1
                 mapping[item_id] = self._clean_translated_punctuation(str(translation).strip())
+                short = item.get('short')
+                if isinstance(short, str) and short.strip():
+                    self._short[item_id] = self._clean_translated_punctuation(short.strip())
             elif isinstance(item, str):
                 mapping[idx + 1] = self._clean_translated_punctuation(item.strip())
 
@@ -9434,7 +9586,9 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
                 ex2 = min(w, max(bx2, erect.x() + erect.width()))
                 ey2 = min(h, max(by2, erect.y() + erect.height()))
 
-            pad_ctx = 40
+            # Include the outline even when the detector only returned a narrow
+            # text column. Open regions still use the original strict clamp.
+            pad_ctx = max(40, min(112, max(bx2 - bx1, by2 - by1)))
             x1, y1 = max(0, ex1 - pad_ctx), max(0, ey1 - pad_ctx)
             x2, y2 = min(w, ex2 + pad_ctx), min(h, ey2 + pad_ctx)
             crop = gray[y1:y2, x1:x2]
@@ -9521,16 +9675,21 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
 
                 # Bila balon benar-benar tertutup rapat di dalam crop, sapu semua karakter/furigana tersisa di interiornya
                 win_area = max(1, (px2 - px1) * (py2 - py1))
-                if (
+                sealed = (
                     border_touches <= 2
                     and 0 < zint_area < 0.85 * ch * cw
                     and win_area >= 0.12 * zint_area
-                ):
+                )
+                if sealed:
                     for ci in range(1, n_s):
                         if int(st_s[ci, cv2.CC_STAT_AREA]) < 0.45 * zint_area:
                             selected_ids.add(ci)
 
                 allowed_margin = max(8, pad * 2)
+                if sealed and is_flat_bubble and seed_ids:
+                    # Retain nearby furigana and protruding strokes selected
+                    # above, bounded by both the text scale and eroded interior.
+                    allowed_margin = max(allowed_margin, min(32, min(bx2 - bx1, by2 - by1) * 2 // 3))
                 ax1 = max(0, bx1 - x1 - allowed_margin)
                 ay1 = max(0, by1 - y1 - allowed_margin)
                 ax2 = min(x2 - x1, bx2 - x1 + allowed_margin)
@@ -10047,6 +10206,10 @@ class BatchFullPageWorker(QThread):
         self._active_workers = []
         self._workers_lock = threading.Lock()
         self._stats_lock = threading.Lock()
+        self._dialogue = {}
+        self._terms = ChapterTerms(SETTINGS.get('glossary'))
+        self._turn = threading.Condition()
+        self._pending = set()
         self.inner = FullPageTranslateWorker(
             main_app,
             self.image_paths[0] if self.image_paths else '',
@@ -10057,6 +10220,8 @@ class BatchFullPageWorker(QThread):
     def cancel(self):
         self._is_cancelled = True
         self.inner._is_cancelled = True
+        with self._turn:
+            self._turn.notify_all()
         with self._workers_lock:
             for w in list(self._active_workers):
                 w._is_cancelled = True
@@ -10066,6 +10231,46 @@ class BatchFullPageWorker(QThread):
         buf = io.BytesIO()
         pil_image.convert('RGB').save(buf, format='PNG')
         return base64.b64encode(buf.getvalue()).decode('ascii')
+
+    def seed_dialogue(self, pairs):
+        self._dialogue[-1] = pairs
+        for source, text in pairs:
+            self._terms.check(source, text)
+
+    def _previous_dialogue(self, idx):
+        remaining_chars = 2500
+        pairs = []
+        with self._stats_lock:
+            for i in reversed(range(max(-1, idx - 6), idx)):
+                for src, tr in reversed(self._dialogue.get(i, ())):
+                    remaining_chars -= len(src) + len(tr) + 10
+                    if remaining_chars < 0 or len(pairs) >= 40:
+                        return pairs[::-1]
+                    pairs.append((src, tr))
+        return pairs[::-1]
+
+    def _finish_dialogue(self, idx, texts, translations):
+        pairs = [(src, tr) for src, tr in zip(texts, translations)
+                 if src and tr and not tr.startswith("[TRANSLATION ERROR")
+                 and len(src) <= 160 and len(tr) <= 240]
+        with self._stats_lock:
+            self._dialogue[idx] = pairs[-40:]
+            for old in list(self._dialogue):
+                if old < idx - 6:
+                    del self._dialogue[old]
+
+    def _wait_turn(self, idx):
+        with self._turn:
+            self._turn.wait_for(lambda: self._is_cancelled or not self._pending or min(self._pending) >= idx)
+
+    def _ordered_page(self, idx, total, path):
+        try:
+            return self._process_one_page(idx, total, path)
+        finally:
+            # A skipped or failed page must never block its successor.
+            with self._turn:
+                self._pending.discard(idx)
+                self._turn.notify_all()
 
     def _process_one_page(self, idx, total, path):
         """Jalankan pipeline satu halaman di dalam worker pool batch."""
@@ -10082,6 +10287,8 @@ class BatchFullPageWorker(QThread):
             self.settings,
             self.use_ai_vision,
         )
+        worker._chapter = self
+        worker._chapter_index = idx
         worker.progress.connect(
             lambda pct, msg, name=page_name: self.page_step.emit(pct, f"[{name}] {msg}"),
             Qt.DirectConnection,
@@ -10128,9 +10335,10 @@ class BatchFullPageWorker(QThread):
         # 2 worker halaman paralel memungkinkan overlap: saat halaman 1 sedang
         # OCR paralel + Translate API + Inpaint, halaman 2 sudah jalan deteksi RF-DETR.
         max_page_workers = min(2, total)
+        self._pending = set(range(total))
         with ThreadPoolExecutor(max_workers=max_page_workers) as pool:
             futures = [
-                pool.submit(self._process_one_page, idx, total, path)
+                pool.submit(self._ordered_page, idx, total, path)
                 for idx, path in enumerate(self.image_paths)
             ]
             for fut in as_completed(futures):

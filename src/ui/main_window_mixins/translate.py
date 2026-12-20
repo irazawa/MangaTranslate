@@ -6,6 +6,7 @@ atribut yang dibuat di MangaOCRApp.__init__.
 """
 
 import logging
+from PyQt5.QtGui import QGuiApplication, QRawFont, QTextOption
 
 from src.ui.main_window_mixins._imports import *  # noqa: F401,F403
 from src.core.prompts import (
@@ -1076,16 +1077,71 @@ class TranslateMixin:
     def _build_full_page_area(self, area_payload, page_cleaned=False):
         """Construct a TypesetArea from a full-page payload, anchoring cleanup_rect to original polygon."""
         polygon = area_payload.get('polygon')
-        area = self._create_typeset_area(
-            rect=area_payload['rect'],
-            text=area_payload['text'],
-            settings=area_payload['settings'],
-            polygon=polygon,
-            original_text=area_payload.get('original_text', ''),
-            # Full-page membersihkan latar di worker — matikan live cv2.inpaint per area
-            manual_inpaint=False,
-            is_manual=False,
-        )
+        settings = area_payload['settings']
+        text = area_payload['text']
+        width = area_payload.get('page_width', 0)
+        readable_pt = 0
+        if (width and settings.get('orientation_mode', 'horizontal') == 'horizontal'
+                and settings.get('auto_font_size', SETTINGS.get('typeset', {}).get('auto_font_size', True))):
+            # Limit the em to 3.2% of a page, independent of display scaling.
+            dpi = QGuiApplication.primaryScreen().logicalDotsPerInchY()
+            readable_pt = width * 0.021 * 72 / dpi
+            settings = dict(settings, full_page_max_pt=min(64.0, max(7.0, width * 0.032 * 72 / dpi)))
+            rect = area_payload['rect']
+            if polygon is not None and min(rect.width(), rect.height()) >= 80:
+                # Keep the renderer's wrap width inside curved bubble edges.
+                margins = dict(settings.get('margins') or {})
+                for edge in ('left', 'right', 'top', 'bottom'):
+                    margins[edge] = max(margins.get(edge, 0), round(min(rect.width(), rect.height()) * 0.05))
+                settings['margins'] = margins
+        def compose(value):
+            if value and any(c in value for c in '—「」『』'):
+                font = QRawFont.fromFont(settings['font'])
+                for char in '—「」『』':
+                    if char in value and not font.supportsCharacter(ord(char)):
+                        value = value.replace(char, '--' if char == '—' else '"')
+            return self._create_typeset_area(
+                rect=area_payload['rect'], text=value, settings=settings, polygon=polygon,
+                original_text=area_payload.get('original_text', ''), manual_inpaint=False,
+                is_manual=False,
+            )
+
+        area = compose(text)
+        warnings = list(area_payload.get('auto_qc', []))
+        draft = area_payload.get('qc_draft')
+        if readable_pt:
+            if area.get_font().pointSizeF() < readable_pt and area_payload.get('short'):
+                compact = compose(area_payload['short'])
+                if compact.get_font().pointSizeF() > area.get_font().pointSizeF():
+                    draft, area = text, compact
+            if hasattr(self, '_create_document_from_segments'):
+                margins = area.get_margins()
+                available_w = max(1, rect.width() - margins['left'] - margins['right'])
+                available_h = rect.height() - margins['top'] - margins['bottom']
+                # The fitter reserves extra padding. Recover it only when the
+                # actual renderer fits complete words inside the real margins.
+                original_pt = area.get_font().pointSizeF()
+                if original_pt < readable_pt:
+                    area.apply_point_size(math.ceil(readable_pt * 10) / 10)
+                    probe = self._create_document_from_segments(area)
+                    option = probe.defaultTextOption()
+                    option.setWrapMode(QTextOption.WordWrap)
+                    probe.setDefaultTextOption(option)
+                    probe.setTextWidth(available_w)
+                    if probe.size().height() > available_h or probe.idealWidth() > available_w:
+                        area.apply_point_size(original_pt)
+                doc = self._create_document_from_segments(area)
+                doc.setTextWidth(available_w)
+                if doc.size().height() > available_h or doc.size().width() > available_w + 1:
+                    warnings.append(FullPageBatchText.QC_OVERFLOW)
+            if area.get_font().pointSizeF() < readable_pt:
+                warnings.append(FullPageBatchText.QC_SMALL)
+        if draft:
+            area.review_notes['qc_draft'] = draft
+        if area_payload.get('qc_source'):
+            area.review_notes['qc_source'] = area_payload['qc_source']
+        if warnings:
+            area.review_notes['auto_qc'] = warnings
         if polygon is not None and hasattr(polygon, 'isEmpty') and not polygon.isEmpty():
             area.set_cleanup_rect(polygon.boundingRect())
         area.set_override('use_inpaint', False)
@@ -1369,6 +1425,28 @@ class TranslateMixin:
         self._update_full_pick_pages_btn()
         return self._full_selected_pages
 
+    def _qc_prior_dialogue(self, path):
+        """Snapshot prior project dialogue on the UI thread, including resumed runs."""
+        pages = getattr(self, 'image_files', [])
+        if path not in pages:
+            return []
+        pairs = []
+        budget = 2500
+        for previous in reversed(pages[:pages.index(path)]):
+            record = self.all_typeset_data.get(self.get_current_data_key(path=previous)) or {}
+            for area in reversed(record.get('areas') or []):
+                source = getattr(area, 'original_text', '')
+                text = getattr(area, 'text', '')
+                if not source or not text or (getattr(area, 'review_notes', {}) or {}).get('auto_qc'):
+                    continue
+                if text.startswith('[TRANSLATION ERROR') or len(source) > 160 or len(text) > 240:
+                    continue
+                budget -= len(source) + len(text) + 10
+                if budget < 0 or len(pairs) >= 40:
+                    return pairs[::-1]
+                pairs.append((source, text))
+        return pairs[::-1]
+
     def _collect_full_page_settings(self):
         """Rakit settings pipeline full-page (dipakai mode tunggal & batch)."""
         settings = self.get_current_settings()
@@ -1473,6 +1551,8 @@ class TranslateMixin:
         settings, use_ai_vision = self._collect_full_page_settings()
 
         self._full_batch_worker = BatchFullPageWorker(self, targets, settings, use_ai_vision)
+        self._full_qc_areas = []
+        self._full_batch_worker.seed_dialogue(self._qc_prior_dialogue(targets[0]))
         dialog = FullPageBatchProgressDialog(self, total_pages=len(targets))
         self._full_batch_dialog = dialog
 
@@ -1510,6 +1590,8 @@ class TranslateMixin:
         for payload in created_areas:
             try:
                 new_areas.append(self._build_full_page_area(payload, page_cleaned=page_cleaned))
+                if hasattr(self, '_full_qc_areas'):
+                    self._full_qc_areas.append((new_areas[-1], payload, page_cleaned))
             except Exception as e:
                 print(f"Gagal membuat area typeset ({os.path.basename(path)}): {e}")
         update_kwargs = {'areas': new_areas, 'redo': []}
@@ -1526,7 +1608,28 @@ class TranslateMixin:
             self.typeset_areas = list(new_areas)
             self.redo_stack = []
 
+    def _finalize_batch_qc(self, terms):
+        # Revisit only newly translated areas. Later pages may have established
+        # the spelling that was still ambiguous on the first occurrence.
+        pending, self._full_qc_areas = self._full_qc_areas, []
+        for area, payload, cleaned in pending:
+            revised, issues = terms.check(area.original_text, area.text, learn=False)
+            if revised != area.text:
+                refit = self._build_full_page_area(dict(payload, text=revised, short=None), cleaned)
+                area.review_notes.setdefault('qc_draft', area.text)
+                area.update_plain_text(refit.text)
+                area.apply_point_size(refit.get_font().pointSizeF())
+                area.review_notes.pop('auto_qc', None)
+                issues.extend(refit.review_notes.get('auto_qc', []))
+            if issues:
+                notes = area.review_notes.setdefault('auto_qc', [])
+                notes.extend(issue for issue in issues if issue not in notes)
+        return sum(bool(area.review_notes.get('auto_qc')) for area, _, _ in pending)
+
     def _on_full_batch_finished(self, done, skipped, failed):
+        flagged = 0
+        if getattr(self, '_full_qc_areas', None):
+            flagged = self._finalize_batch_qc(self._full_batch_worker._terms)
         dialog = getattr(self, '_full_batch_dialog', None)
         if dialog is not None:
             dialog.mark_finished()
@@ -1536,11 +1639,10 @@ class TranslateMixin:
         # diproses / sudah punya record baru) tampil di canvas.
         if self.current_image_path:
             self.load_image(self.current_image_path)
-        self.show_toast(
-            "Batch full-page",
-            FullPageBatchText.TOAST_DONE_FMT.format(done=done, skipped=skipped, failed=failed),
-            kind="success" if failed == 0 else "warning"
-        )
+        summary = FullPageBatchText.TOAST_DONE_FMT.format(done=done, skipped=skipped, failed=failed)
+        if flagged:
+            summary += FullPageBatchText.QC_SUMMARY.format(count=flagged)
+        self.show_toast("Batch full-page", summary, kind="warning" if failed or flagged else "success")
 
     def _on_full_batch_thread_done(self):
         # Dipanggil dari sinyal QThread.finished — thread sudah benar-benar

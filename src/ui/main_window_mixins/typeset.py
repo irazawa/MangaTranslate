@@ -604,6 +604,7 @@ class TypesetMixin:
                     qrect,
                     text,
                     area_font,
+                    max_pt=settings.get('full_page_max_pt', 64.0),
                     orientation=settings.get('orientation_mode', 'horizontal'),
                     line_spacing=settings.get('line_spacing', 1.1),
                     char_spacing=settings.get('char_spacing', 100.0),

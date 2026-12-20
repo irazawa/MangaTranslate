@@ -24,6 +24,19 @@ from PyQt5.QtWidgets import (
 from src.core.prompts import format_heart_emoticon_lines
 from src.ui import theme
 from src.ui.icons import app_icon
+from src.ui.texts import WorkspaceText
+
+
+def _review_notes(area):
+    notes = area.get("review_notes") if isinstance(area, dict) else getattr(area, "review_notes", None)
+    return notes if isinstance(notes, dict) else {}
+
+
+def auto_qc_message(area):
+    warnings = _review_notes(area).get("auto_qc")
+    if not isinstance(warnings, list):
+        return ""
+    return "\n".join(w.strip() for w in warnings if isinstance(w, str) and w.strip())
 
 
 class ChapterProofreadDialog(QDialog):
@@ -150,17 +163,19 @@ class ChapterProofreadDialog(QDialog):
             "Untranslated / Empty",
             "Current Page Only",
             "Short / Flagged (<3 chars)",
+            WorkspaceText.AUTO_QC_FILTER,
         ])
         self.filter_combo.currentIndexChanged.connect(self._populate_table)
         filter_row.addWidget(self.filter_combo, 1)
         root.addLayout(filter_row)
 
-        self.table = QTableWidget(0, 4)
+        self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels([
             "Page / Bubble",
             "Original / OCR Text",
             "Translation (Editable)",
             "Jump",
+            WorkspaceText.AUTO_QC_HEADER,
         ])
         self.table.setAlternatingRowColors(True)
         self.table.setWordWrap(True)
@@ -176,6 +191,7 @@ class ChapterProofreadDialog(QDialog):
         hh.setSectionResizeMode(1, QHeaderView.Stretch)
         hh.setSectionResizeMode(2, QHeaderView.Stretch)
         hh.setSectionResizeMode(3, QHeaderView.Fixed)
+        hh.setSectionResizeMode(4, QHeaderView.Stretch)
         self.table.setColumnWidth(3, 84)
         self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.table.itemChanged.connect(self._on_item_changed)
@@ -291,6 +307,7 @@ class ChapterProofreadDialog(QDialog):
                     "history_id": hist_id,
                     "orig_ocr": ocr_txt,
                     "orig_tl": tl_txt,
+                    "auto_qc": auto_qc_message(area),
                 }
                 self._entries.append(entry)
                 self._entry_by_uid[uid] = entry
@@ -317,12 +334,14 @@ class ChapterProofreadDialog(QDialog):
             return False
         if filter_mode == "Current Page Only" and entry["key"] != current_key:
             return False
+        if filter_mode == WorkspaceText.AUTO_QC_FILTER and not entry["auto_qc"]:
+            return False
         if filter_mode == "Short / Flagged (<3 chars)":
             flagged = (len(tl_stripped) < 3) or tl_stripped.startswith("[")
             if not flagged:
                 return False
         if search_q:
-            hay = f"{entry['page_label']} {ocr_txt} {tl_txt}".lower()
+            hay = f"{entry['page_label']} {ocr_txt} {tl_txt} {entry['auto_qc']}".lower()
             if search_q not in hay:
                 return False
         return True
@@ -341,6 +360,7 @@ class ChapterProofreadDialog(QDialog):
 
         self._populating_table = True
         try:
+            self.table.setColumnHidden(4, not any(e["auto_qc"] for e in visible_entries))
             self.table.setRowCount(len(visible_entries))
             for row_idx, entry in enumerate(visible_entries):
                 ocr_txt, tl_txt = self._effective_values(entry)
@@ -367,6 +387,10 @@ class ChapterProofreadDialog(QDialog):
                 jump_btn.setCursor(Qt.PointingHandCursor)
                 jump_btn.clicked.connect(partial(self.jump_to_entry, entry["uid"]))
                 self.table.setCellWidget(row_idx, 3, jump_btn)
+                qc_item = QTableWidgetItem(entry["auto_qc"])
+                qc_item.setFlags(qc_item.flags() & ~Qt.ItemIsEditable)
+                qc_item.setForeground(QColor(theme.COLORS["warning"]))
+                self.table.setItem(row_idx, 4, qc_item)
         finally:
             self._populating_table = False
 
@@ -510,6 +534,10 @@ class ChapterProofreadDialog(QDialog):
                     else:
                         area.text = new_tl
 
+            # The warning describes the old pair, not the reviewed edit.
+            if entry["auto_qc"] and (new_ocr != entry["orig_ocr"] or new_tl != entry["orig_tl"]):
+                _review_notes(area).pop("auto_qc", None)
+                entry["auto_qc"] = ""
             hist_id = entry.get("history_id")
             if hist_id and hist_id in hist_map:
                 h_entry = hist_map[hist_id]

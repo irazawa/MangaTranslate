@@ -219,6 +219,9 @@ class BootstrapText:
 
 
 class WorkspaceText:
+    AUTO_QC_HEADER = "QC otomatis"
+    AUTO_QC_FILTER = "Peringatan QC otomatis"
+    AUTO_QC_BADGE = "[QC {count}]"
     RIGHT_PANEL_TITLE = "Tools & Workspace"
     RIGHT_PANEL_TOGGLE_TOOLTIP = "Toggle Tools & Workspace panel (F4)"
 
@@ -264,6 +267,11 @@ class WorkersText:
 
 class FullPageBatchText:
     """Teks fitur batch Full-Page Translation (tab Full)."""
+
+    QC_UNTRANSLATED = "Terjemahan tidak tersedia atau masih memuat teks sumber."
+    QC_SMALL = "Teks terlalu kecil untuk lebar halaman. Periksa panjang dialog."
+    QC_OVERFLOW = "Teks melewati batas area."
+    QC_SUMMARY = " {count} area perlu diperiksa di Proofread / QC Chapter."
 
     SCOPE_CURRENT = "Halaman saat ini"
     SCOPE_SELECTED = "Halaman terpilih"

@@ -99,7 +99,9 @@ def _measure_wrapped_segments(
         fm = QFontMetrics(test_font)
         heart_font = scaled_emoticon_qfont(test_font)
         heart_fm = QFontMetrics(heart_font)
-        for token in re.split(r'\s+', seg_text):
+        # QTextDocument can break a line after a visible hyphen. Measure
+        # each breakable part so a hyphenated name does not shrink the page.
+        for token in re.split(r'\s+|(?<=-)(?=\w)', seg_text):
             if token:
                 w_tok = 0.0
                 for chunk in HEART_EMOTICON_SPLIT_RE.split(token):
@@ -440,7 +442,7 @@ def compute_auto_font_size(
     minor_dim = min(avail_w, avail_h)
     major_dim = max(avail_w, avail_h)
     if compact_len <= 6:
-        eff_max = max(float(min_pt), min(float(max_pt), max(14.0, minor_dim * 0.22)))
+        eff_max = max(float(min_pt), min(float(max_pt), max(14.0, minor_dim * 0.20)))
     elif compact_len <= 12:
         eff_max = max(float(min_pt), min(float(max_pt), max(15.5, minor_dim * 0.27)))
     else:

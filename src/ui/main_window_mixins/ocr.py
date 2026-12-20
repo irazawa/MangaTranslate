@@ -400,7 +400,7 @@ class OcrMixin:
         if hasattr(self, "api_cost_signal"):
             self.api_cost_signal.emit(input_tokens, output_tokens, provider_label, model_id)
 
-    def _call_ai_ocr(self, image_bgr, provider_key, model_id, model_name=None):
+    def _call_ai_ocr(self, image_bgr, provider_key, model_id, model_name=None, *, review_prompt=None):
         if not provider_key or not model_id:
             return "[AI OCR ERROR: No active model configured]"
 
@@ -426,7 +426,7 @@ class OcrMixin:
 
         image_b64 = base64.b64encode(buffer.tobytes()).decode('utf-8')
         ai_lang = SETTINGS.get('ai_ocr_lang', 'General/Multi-Language')
-        prompt_text = self._get_ai_ocr_prompt(ai_lang)
+        prompt_text = review_prompt or self._get_ai_ocr_prompt(ai_lang)
 
         data_url = f"data:image/png;base64,{image_b64}"
         
