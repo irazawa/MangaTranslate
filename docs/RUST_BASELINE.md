@@ -225,3 +225,44 @@ Satu lintasan 10 halaman per konfigurasi. Waktu mencakup pemuatan model pertama 
 | Smart Auto | 5,04 | 761 | 4,77 | 860 | 517 |
 
 Pada 72 area, Smart Auto memilih 67 isian polos, dua pola titik, dua Big-LaMa, satu Manga Inpaintor. Mayoritas balon polos menjelaskan kecepatan dan membatasi generalisasi ke komik berwarna. Hasil CPU dan mode RX identik untuk Smart Auto. Perbedaan maksimum Manga Inpaintor dan MI-GAN satu tingkat kanal. Semua 70 keluaran mempertahankan piksel di luar mask. Inspeksi visual menunjukkan perbaikan pola pada 001 area 2 dan 009 area 1. Halaman 001 area 4 masih berisiko sisa teks di atas ilustrasi. Tidak ada gambar bersih acuan untuk menentukan skor kualitas absolut.
+
+## Batch 5.2 — LaMa Large 512px, AOT dan DirectML MatMul-FFT
+
+Versi eksperimen 14.9.9.18 menambahkan `lama_large` (`dreMaz/AnimeMangaInpainting`, `lama_large_512px.ckpt`, SHA256 terverifikasi) dan `aot` (`zyddnys/manga-image-translator` `beta-0.3/inpainting.ckpt`, SHA256 terverifikasi) sebagai pilihan opsional. Default tetap `big_lama` sampai evaluasi chapter-wide final disetujui.
+
+- Arsitektur mandiri di `src/core/inpaint_models.py` mengganti `torch.fft.rfftn`/`irfftn` pada LaMa Large menjadi proyeksi matriks DFT 2D ortogonal (`MatMulFourier2D`) saat diekspor ke ONNX 512×512 sehingga berjalan penuh di `DmlExecutionProvider` tanpa fallback CPU (`0` node CPU). AOT melipat Scaled Weight Standardization saat load (`fold_ws_weights`) dan menghindari `aten::std`.
+- `verify_file_md5` dan `download_file_verified` mendukung digest MD5 (32 hex) maupun SHA256 (64 hex).
+- Skrip ekspor & verifikasi node GPU: `venv\Scripts\python.exe -m rust_core.export_lama --verify-dml` dan `venv\Scripts\python.exe -m rust_core.export_aot --verify-dml`.
+- Saat `lama_large` tersedia lokal, `Smart Auto` (`prefer_lama_large=True`) mengarahkan area kompleks, warna kontras tinggi (manhwa), dan garis/rambut monokrom kontras tinggi (`std > 45`) ke `lama_large` (tetap menandai `review_artwork`), area warna halus ke `migan`, serta pola titik periodik ke `screentone`.
+
+### Profil ONNX Runtime DirectML (RX 6600, 512×512)
+
+| Model ONNX | Ukuran | Node GPU / CPU | CPU PyTorch ms | RX 6600 DirectML ms | Percepatan | Selisih maks vs CPU |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| `lama_large_512px.onnx` | 210.832.969 B | 4 `Dml` / 0 `CPU` | 2713,5 | **103,5** | **26,2×** | 0,0030 / 255 |
+| `aot_inpainting.onnx` | 23.032.561 B | 4 `Dml` / 0 `CPU` | 1398,1 | **61,9** | **22,6×** | 0,0091 / 255 |
+
+### Benchmark 10 Halaman QC (`benchmarks/inpaint_qc.py`, 72 area)
+
+Satu lintasan 10 halaman per konfigurasi (termasuk pemuatan model pertama). Seluruh keluaran memiliki `0` piksel berubah di luar mask; paritas `max |cpu - directml|` pada 10 halaman QC adalah `1 / 255` untuk `lama_large`, `aot`, dan `smart_auto`.
+
+| Engine | CPU dtk | RAM CPU MiB | RX 6600 DirectML dtk | RAM DML MiB | VRAM teramati MB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `big_lama` | 76,98 | 2103,7 | — | — | — |
+| `manga_inpaintor` | 95,92 (5.1) | 1187 (5.1) | 11,12 | 528,3 | 806,7 |
+| `lama_large` | 33,04 | 1009,2 | **3,12** | 620,7 | 732,4 |
+| `aot` | 18,45 | 629,0 | **1,60** | 402,6 | 293,3 |
+| `migan` | 14,97 | 791,4 | **1,57** | 408,2 | 552,3 |
+| `smart_auto` (5.2) | 4,98 | 1004,2 | **1,86** | 617,4 | 732,4 |
+
+### Uji Ground-Truth (`benchmarks/inpaint_challenge_qc.py`)
+
+| Kasus uji | Big-LaMa CPU | LaMa Large DML | AOT DML | Manga Inp DML | MI-GAN DML | Smart Auto 5.2 DML |
+| --- | --- | --- | --- | --- | --- | --- |
+| `bw_hair_gt` (crop `001.jpg`) | 11,51 dB / MAE 52,42 | **22,76 dB / MAE 13,91** | 9,16 dB / MAE 71,43 | 14,14 dB / MAE 38,28 | 7,49 dB / MAE 87,49 | **22,72 dB / MAE 14,12** |
+| `manhwa_lighting_sfx` (512px) | 21,81 dB / MAE 9,34 | **23,24 dB / MAE 8,07** | 21,53 dB / MAE 10,35 | 13,28 dB / MAE 41,19 | 18,95 dB / MAE 13,81 | **23,67 dB / MAE 8,14** |
+
+### Temuan Visual Jujur
+- **LaMa Large 512px + Smart Auto 5.2**: unggul telak pada screentone/hair manga B/W (`+11,25 dB` vs Big-LaMa) dan manhwa berwarna/SFX besar (`+1,43–1,86 dB`). Di `001` area 1, Smart Auto memisahkan mask area 1 dari teks screentone di bawahnya sehingga hasil lebih mulus dibanding LaMa Large standalone (yang memperlihatkan echo grid halus saat mask persegi besar menyatu dengan tepi screentone: `interior_std` 3,36 pada `pad512_square` vs 2,33 pada `pad8_native`).
+- **AOT**: sangat ringan (22 MB, 293,3 MB VRAM) dan memadai pada blok warna/gradient lembut, namun lemah pada screentone B/W (9,16 dB) dan menimbulkan sedikit semburat warna merah muda/ungu pada manga grayscale (`001` area 4, `009` area 1). Tidak dimasukkan ke routing otomatis `Smart Auto`.
+- **Halaman `001` area 4**: sebagian glif Jepang masih berada di luar mask merah `001-mask.png` (~50% tertutup), sehingga sisa teks disebabkan keterbatasan generasi mask, bukan hanya model inpainting. Smart Auto tetap menandai area tersebut sebagai `review_artwork`.

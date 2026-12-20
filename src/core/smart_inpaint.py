@@ -6,9 +6,10 @@ import cv2
 import numpy as np
 
 
-def _route(ring):
+def _route(ring, *, prefer_lama_large: bool = False):
+    lama_id = "lama_large" if prefer_lama_large else "big_lama"
     if len(ring) < 16:
-        return "big_lama", None
+        return lama_id, None
     color = np.median(ring, axis=0)
     # JPEG ringing around white balloons often differs by 10–25 levels.
     # Limit both the overall spread and the worst pixel so dark edges still veto a fill.
@@ -16,10 +17,12 @@ def _route(ring):
             and ring.std(axis=0).max() <= 4 and np.max(np.abs(ring - color)) <= 32):
         return "plain_fill", color.round().astype(np.uint8)
     if np.mean(np.ptp(ring, axis=1) > 12) > 0.10:
+        if prefer_lama_large and ring.std(axis=0).max() >= 28:
+            return "lama_large", None
         return "migan", None
     if ring[:, 1].std() >= 10:
         return "manga_inpaintor", None
-    return "big_lama", None
+    return lama_id, None
 
 
 def _repeat_tone(rgb, active, roi, inside, ring):
@@ -77,8 +80,20 @@ def _risk(before, after, ring):
     return None
 
 
-def smart_inpaint(rgb, mask, run, check_cancel=None, progress_cb=None, audit=None):
+def smart_inpaint(
+    rgb,
+    mask,
+    run,
+    check_cancel=None,
+    progress_cb=None,
+    audit=None,
+    *,
+    prefer_lama_large: bool = False,
+    fallback_lama: str = "big_lama",
+):
     """Run one batch per selected engine, then one retry for suspect regions."""
+    lama_id = "lama_large" if prefer_lama_large else "big_lama"
+
     def check():
         if check_cancel and check_cancel():
             raise RuntimeError("Inpainting dibatalkan oleh pengguna.")
@@ -96,10 +111,10 @@ def smart_inpaint(rgb, mask, run, check_cancel=None, progress_cb=None, audit=Non
         region = labels[roi] == label
         inside = region & active[roi]
         ring = rgb[roi][region & ~active[roi]]
-        engine, fill = _route(ring)
+        engine, fill = _route(ring, prefer_lama_large=prefer_lama_large)
         # Uniform midtone caption boxes with light lettering. Require a
         # matching majority inside the mask as well as a tight exterior ring.
-        if engine == "big_lama" and len(ring) >= 32:
+        if engine == lama_id and len(ring) >= 32:
             median = np.median(ring, axis=0)
             original = rgb[roi][inside]
             if (median.max() < 210 and np.ptp(median) <= 8
@@ -111,6 +126,8 @@ def smart_inpaint(rgb, mask, run, check_cancel=None, progress_cb=None, audit=Non
             fill = _repeat_tone(rgb, active, roi, inside, ring)
             if fill is not None:
                 engine = "screentone"
+            elif prefer_lama_large and len(ring) and ring[:, 1].std() > 45:
+                engine = "lama_large"
         record = dict(bbox=tuple(map(int, (x, y, w, h))), engine=engine,
                       fallback=None, reason=None, qc=None)
         if audit is not None:
@@ -163,7 +180,13 @@ def smart_inpaint(rgb, mask, run, check_cancel=None, progress_cb=None, audit=Non
                 if not risk and len(ring) and ring[:, 1].std() > 45:
                     record["qc"] = "review_artwork"
                 if risk and not attempt:
-                    alt = "opencv_telea" if error or engine == "big_lama" else "big_lama"
+                    if prefer_lama_large:
+                        if engine == "lama_large":
+                            alt = fallback_lama if error else "opencv_telea"
+                        else:
+                            alt = "opencv_telea" if error else "lama_large"
+                    else:
+                        alt = "opencv_telea" if error or engine == "big_lama" else "big_lama"
                     record.update(fallback=alt, reason=risk)
                     retries[alt].append(item)
         groups = retries

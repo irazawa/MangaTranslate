@@ -1,4 +1,4 @@
-# Manga OCR & Typeset Tool v14.9.9.17
+# Manga OCR & Typeset Tool v14.9.9.18
 # ==============================
 # ?? Import modul bawaan Python
 # ==============================

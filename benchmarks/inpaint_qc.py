@@ -89,7 +89,7 @@ def measure(root, engine, device):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
-    parser.add_argument("engine", choices=["prepare", "big_lama", "manga_inpaintor", "migan", "smart_auto"])
+    parser.add_argument("engine", choices=["prepare", "big_lama", "lama_large", "aot", "manga_inpaintor", "migan", "smart_auto"])
     parser.add_argument("--device", choices=["cpu", "directml", "cuda"], default="cpu")
     args = parser.parse_args()
     if args.engine == "prepare":

@@ -113,6 +113,8 @@ def hardware_report():
     engines = []
     manga = resolve_engine_model_paths("manga_inpaintor")
     for key, name, source in (("detection", "RF-DETR", MODEL_WEIGHTS),
+                              ("inpaint", "LaMa Large", resolve_engine_model_paths("lama_large").get("lama_large_512px.ckpt")),
+                              ("inpaint", "AOT", resolve_engine_model_paths("aot").get("aot_inpainting.ckpt")),
                               ("inpaint", "MI-GAN", resolve_engine_model_paths("migan").get("migan_traced.pt")),
                               ("inpaint", "Manga Inpaintor", manga.get("manga_inpaintor.jit")),
                               ("ocr", "Manga-OCR", None)):

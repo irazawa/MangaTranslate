@@ -890,7 +890,7 @@ class SettingsCenterDialog(QDialog):
         self._inpaint_model_dl_buttons = {}
         self._inpaint_dl_worker = None
 
-        for eid in ("big_lama", "manga_inpaintor", "migan"):
+        for eid in ("lama_large", "big_lama", "manga_inpaintor", "migan", "aot"):
             spec = get_inpaint_spec(eid)
             ctrl_w = QWidget()
             ctrl_h = QHBoxLayout(ctrl_w)

@@ -57,6 +57,27 @@ class InpaintEngineSpec:
 
 
 INPAINT_ENGINE_SPECS: dict[str, InpaintEngineSpec] = {
+    "lama_large": InpaintEngineSpec(
+        id="lama_large",
+        label="Built-in LaMa Large 512px",
+        short_label="LaMa Large 512px (Anime/Manga)",
+        badge="Manga / Manhwa",
+        description=(
+            "Fine-tune Big-LaMa khusus ~300 ribu gambar manga dan anime untuk menjaga "
+            "screentone, garis rambut, dan pencahayaan manhwa berwarna (CPU dan DirectML)."
+        ),
+        size_hint="~195 MB",
+        needs_download=True,
+        gpu_recommended=False,
+        files=(
+            ModelFileSpec(
+                filename="lama_large_512px.ckpt",
+                url="https://huggingface.co/dreMaz/AnimeMangaInpainting/resolve/main/lama_large_512px.ckpt",
+                md5="11d30fbb3000fb2eceae318b75d9ced9229d99ae990a7f8b3ac35c8d31f2c935",
+                min_bytes=50_000_000,
+            ),
+        ),
+    ),
     "big_lama": InpaintEngineSpec(
         id="big_lama",
         label="Built-in Big-LaMa",
@@ -135,6 +156,27 @@ INPAINT_ENGINE_SPECS: dict[str, InpaintEngineSpec] = {
             ),
         ),
     ),
+    "aot": InpaintEngineSpec(
+        id="aot",
+        label="Built-in AOT Inpainter",
+        short_label="AOT (Alternatif Artwork)",
+        badge="Ringan · Artwork",
+        description=(
+            "Model AOT-GAN ringan (~22 MB) untuk perbandingan rekonstruksi artwork manga "
+            "maupun manhwa berwarna (CPU dan DirectML)."
+        ),
+        size_hint="~22 MB",
+        needs_download=True,
+        gpu_recommended=False,
+        files=(
+            ModelFileSpec(
+                filename="aot_inpainting.ckpt",
+                url="https://github.com/zyddnys/manga-image-translator/releases/download/beta-0.3/inpainting.ckpt",
+                md5="878d541c68648969bc1b042a6e997f3a58e49b6c07c5636ad55130736977149f",
+                min_bytes=5_000_000,
+            ),
+        ),
+    ),
     "opencv_ns": InpaintEngineSpec(
         id="opencv_ns",
         label="OpenCV Navier-Stokes (Offline)",
@@ -169,18 +211,37 @@ INPAINT_ENGINE_SPECS: dict[str, InpaintEngineSpec] = {
 }
 
 _ENGINE_ORDER = (
-    "big_lama",
     "smart_auto",
+    "lama_large",
+    "big_lama",
     "manga_inpaintor",
     "migan",
-    "opencv_ns",
+    "aot",
     "opencv_telea",
+    "opencv_ns",
     "iopaint_server",
 )
 
 _LEGACY_LABEL_ALIASES: dict[str, str] = {
     "smart_auto": "smart_auto",
     "smart auto": "smart_auto",
+    # Keep LaMa Large and AOT aliases above generic "lama" -> big_lama substring matching.
+    "lama_large": "lama_large",
+    "lama-large": "lama_large",
+    "lama large": "lama_large",
+    "lama_large_512px": "lama_large",
+    "lama large 512px": "lama_large",
+    "lama large 512px (anime/manga)": "lama_large",
+    "built-in lama large 512px": "lama_large",
+    "anime_lama": "lama_large",
+    "anime-lama": "lama_large",
+    "lama_aot": "aot",
+    "lama-aot": "aot",
+    "aot_inpainting": "aot",
+    "aot inpainter": "aot",
+    "built-in aot inpainter": "aot",
+    "aot (alternatif artwork)": "aot",
+    "aot": "aot",
     "big_lama": "big_lama",
     "big-lama": "big_lama",
     "biglama": "big_lama",
@@ -421,8 +482,13 @@ def get_missing_engine_ids(
     return []
 
 
+def _new_checksum_hasher(expected_digest: str):
+    cleaned = str(expected_digest or "").strip().lower()
+    return hashlib.sha256() if len(cleaned) == 64 else hashlib.md5()
+
+
 def verify_file_md5(file_path: str, expected_md5: str) -> bool:
-    digest = hashlib.md5()
+    digest = _new_checksum_hasher(expected_md5)
     with open(file_path, "rb") as fh:
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             digest.update(chunk)
@@ -437,7 +503,7 @@ def download_file_verified(
     check_cancel: Callable[[], bool] | None = None,
     label: str = "",
 ) -> str:
-    """Atomically download `url` to `dest_path` with optional MD5 verification."""
+    """Atomically download `url` to `dest_path` with optional MD5/SHA256 verification."""
     os.makedirs(os.path.dirname(os.path.abspath(dest_path)), exist_ok=True)
     part_path = dest_path + ".part"
     if os.path.exists(part_path):
@@ -450,7 +516,8 @@ def download_file_verified(
         url,
         headers={"User-Agent": "MangaTranslate-InpaintDownloader/1.0"},
     )
-    digest = hashlib.md5() if expected_md5 else None
+    digest = _new_checksum_hasher(expected_md5) if expected_md5 else None
+    algo_name = "SHA256" if expected_md5 and len(str(expected_md5).strip()) == 64 else "MD5"
     display = label or os.path.basename(dest_path)
 
     try:
@@ -479,7 +546,7 @@ def download_file_verified(
             actual = digest.hexdigest().lower()
             if actual != str(expected_md5).strip().lower():
                 raise RuntimeError(
-                    f"Checksum MD5 tidak cocok untuk {display} ({actual} != {expected_md5})."
+                    f"Checksum {algo_name} tidak cocok untuk {display} ({actual} != {expected_md5})."
                 )
 
         os.replace(part_path, dest_path)
@@ -703,7 +770,7 @@ class InpaintEngineManager:
         chosen = resolve_device("inpaint")
         if req in ("cuda", "directml") and req != chosen:
             return "cpu"
-        if chosen == "directml" and engine_id not in ("migan", "manga_inpaintor"):
+        if chosen == "directml" and engine_id not in ("migan", "manga_inpaintor", "lama_large", "aot"):
             return "cpu"
         return chosen
 
@@ -778,6 +845,60 @@ class InpaintEngineManager:
             else:
                 payload = {"model": torch.jit.load(paths["manga_inpaintor.jit"], map_location=device).eval(),
                            "lines": torch.jit.load(paths["erika.jit"], map_location=device).eval()}
+        elif spec.id == "lama_large":
+            from src.core.inpaint_models import load_lama_large_checkpoint
+
+            paths = resolve_engine_model_paths("lama_large")
+            if "lama_large_512px.ckpt" not in paths:
+                if not auto_download:
+                    raise FileNotFoundError(
+                        "Model LaMa Large 512px (lama_large_512px.ckpt) belum tersedia secara lokal."
+                    )
+                paths = download_engine_models(
+                    "lama_large", progress_cb=progress_cb, check_cancel=check_cancel
+                )
+            ckpt = paths["lama_large_512px.ckpt"]
+            if progress_cb:
+                progress_cb(4, f"Memuat {spec.short_label} ke {device.upper()}...")
+            if device == "directml":
+                from src.core.acceleration import current_export, directml_session
+
+                if not current_export(ckpt):
+                    raise RuntimeError("Refresh LaMa Large ONNX with python -m rust_core.export_lama")
+                onnx_path = os.path.splitext(ckpt)[0] + ".onnx"
+                try:
+                    payload = {"session": directml_session(onnx_path)}
+                except Exception as exc:
+                    raise RuntimeError(f"LaMa Large DirectML initialization: {exc}") from exc
+            else:
+                payload = {"model": load_lama_large_checkpoint(ckpt, device=device)}
+        elif spec.id == "aot":
+            from src.core.inpaint_models import load_aot_checkpoint
+
+            paths = resolve_engine_model_paths("aot")
+            if "aot_inpainting.ckpt" not in paths:
+                if not auto_download:
+                    raise FileNotFoundError(
+                        "Model AOT Inpainter (aot_inpainting.ckpt) belum tersedia secara lokal."
+                    )
+                paths = download_engine_models(
+                    "aot", progress_cb=progress_cb, check_cancel=check_cancel
+                )
+            ckpt = paths["aot_inpainting.ckpt"]
+            if progress_cb:
+                progress_cb(4, f"Memuat {spec.short_label} ke {device.upper()}...")
+            if device == "directml":
+                from src.core.acceleration import current_export, directml_session
+
+                if not current_export(ckpt):
+                    raise RuntimeError("Refresh AOT ONNX with python -m rust_core.export_aot")
+                onnx_path = os.path.splitext(ckpt)[0] + ".onnx"
+                try:
+                    payload = {"session": directml_session(onnx_path)}
+                except Exception as exc:
+                    raise RuntimeError(f"AOT DirectML initialization: {exc}") from exc
+            else:
+                payload = {"model": load_aot_checkpoint(ckpt, device=device, fold_ws=True)}
         elif spec.id == "migan":
             paths = resolve_engine_model_paths("migan")
             if "migan_traced.pt" not in paths:
@@ -954,6 +1075,45 @@ class InpaintEngineManager:
 
         return self._composite_unmasked(crop_rgb, (crop_mask >= 127).astype(np.uint8) * 255, out_cropped)
 
+    def _run_fixed512_01_crop(
+        self, payload: dict, device: str, crop_rgb: np.ndarray, crop_mask: np.ndarray, label: str = "Model"
+    ) -> np.ndarray:
+        """Shared fixed-512 [0,1] RGB + {0,1} mask runner for LaMa Large 512px and AOT."""
+        import torch
+
+        orig_h, orig_w = crop_rgb.shape[:2]
+        resized_img = resize_max_size(crop_rgb, 512, interpolation=cv2.INTER_CUBIC)
+        resized_msk = resize_max_size(crop_mask, 512, interpolation=cv2.INTER_NEAREST)
+        rh, rw = resized_img.shape[:2]
+
+        sq_img = pad_img_to_modulo(resized_img, 512, pad_to_square=True)
+        sq_msk = pad_img_to_modulo(resized_msk, 512, pad_to_square=True)
+
+        img_f = np.ascontiguousarray((sq_img.astype(np.float32) / 255.0).transpose(2, 0, 1)[None])
+        msk_f = np.ascontiguousarray((sq_msk > 127).astype(np.float32)[None, None])
+
+        if device == "directml":
+            session = payload["session"]
+            try:
+                result = session.run(None, {"image": img_f, "mask": msk_f})[0]
+            except Exception as exc:
+                raise RuntimeError(f"{label} DirectML inference: {exc}") from exc
+            out_np = result[0].transpose(1, 2, 0)
+        else:
+            with torch.inference_mode():
+                img_t = torch.from_numpy(img_f).to(device)
+                msk_t = torch.from_numpy(msk_f).to(device)
+                out_t = payload["model"](img_t, msk_t)
+                if isinstance(out_t, (tuple, list)):
+                    out_t = out_t[0]
+                out_np = out_t[0].permute(1, 2, 0).detach().cpu().numpy()
+
+        out_cropped = np.clip(out_np[:rh, :rw, :] * 255.0, 0.0, 255.0).astype(np.uint8)
+        if (rh, rw) != (orig_h, orig_w):
+            out_cropped = cv2.resize(out_cropped, (orig_w, orig_h), interpolation=cv2.INTER_CUBIC)
+
+        return self._composite_unmasked(crop_rgb, crop_mask, out_cropped)
+
     def _run_sd_crop(
         self,
         payload: dict,
@@ -1129,6 +1289,8 @@ class InpaintEngineManager:
             return Image.fromarray(smart_inpaint(
                 rgb, mask > 127, render, check_cancel=check_cancel,
                 progress_cb=progress_cb, audit=audit,
+                prefer_lama_large=is_engine_ready("lama_large"),
+                fallback_lama="big_lama" if is_engine_ready("big_lama") else "opencv_telea",
             ))
 
         if norm_id in ("opencv_ns", "opencv_telea"):
@@ -1174,6 +1336,23 @@ class InpaintEngineManager:
             if resolved_device == "cpu":
                 _configure_cpu_torch_threads()
             h, w = rgb.shape[:2]
+            if norm_id in ("lama_large", "aot"):
+                out_rgb = self._run_roi_crops(
+                    rgb,
+                    mask,
+                    lambda c_img, c_msk, _i, _t: self._run_fixed512_01_crop(
+                        payload, resolved_device, c_img, c_msk, label=spec.short_label
+                    ),
+                    margin=96,
+                    min_size=192,
+                    check_cancel=check_cancel,
+                    progress_cb=progress_cb,
+                    label=f"{spec.short_label} ({resolved_device.upper()})",
+                )
+                if progress_cb:
+                    progress_cb(100, f"Inpaint {spec.short_label} selesai.")
+                return Image.fromarray(out_rgb)
+
             if norm_id == "migan":
                 out_rgb = self._run_roi_crops(
                     rgb,
