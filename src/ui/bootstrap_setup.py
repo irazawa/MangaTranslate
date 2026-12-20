@@ -23,6 +23,32 @@ from src.ui.texts import BootstrapText
 from src.ui import theme
 
 
+def _find_matching_rust_wheel(base_dir: str, python_tag: str) -> str | None:
+    """Locate the newest local `mangatranslate_rs` wheel matching `python_tag` (e.g. `cp311`)."""
+    candidates: list[tuple[float, str]] = []
+    for rel in ("wheels", os.path.join("rust_core", "target", "wheels")):
+        folder = os.path.join(base_dir, rel)
+        if not os.path.isdir(folder):
+            continue
+        for name in os.listdir(folder):
+            low = name.lower()
+            if not (low.startswith("mangatranslate_rs-") and low.endswith(".whl")):
+                continue
+            if "win_amd64" not in low:
+                continue
+            if f"-{python_tag.lower()}-" not in low and "-abi3-" not in low:
+                continue
+            full = os.path.join(folder, name)
+            try:
+                candidates.append((os.path.getmtime(full), full))
+            except OSError:
+                continue
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
 class BootstrapWorker(QObject):
     statusChanged = pyqtSignal(str)
     logLine = pyqtSignal(str)
@@ -78,6 +104,10 @@ class BootstrapWorker(QObject):
             "Installing requirements",
         )
 
+        # Best-effort: pasang wheel opsional Rust (mangatranslate_rs) jika dibundel.
+        # Non-fatal jika tidak tersedia atau tidak cocok — fallback Python otomatis aktif.
+        self._install_bundled_rust_wheel(venv_python)
+
         # Best-effort: siapkan model default Built-in Big-LaMa (~196 MB) selama setup.
         # Non-fatal jika offline — bisa diunduh nanti otomatis atau lewat Settings.
         self.statusChanged.emit(BootstrapText.STATUS_DOWNLOADING_INPAINT)
@@ -103,6 +133,44 @@ class BootstrapWorker(QObject):
         self.statusChanged.emit(BootstrapText.STATUS_READY)
         self.logLine.emit("[OK] Virtual environment is ready.")
         self.finished.emit(True, "")
+
+    def _install_bundled_rust_wheel(self, venv_python: str) -> bool:
+        try:
+            probe = subprocess.run(
+                [venv_python, "-c", "import sys; print(f'cp{sys.version_info.major}{sys.version_info.minor}')"],
+                cwd=self.base_dir,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+                creationflags=self._creation_flags(),
+            )
+            python_tag = (probe.stdout or "").strip().splitlines()[-1].strip() if probe.returncode == 0 else ""
+        except Exception:
+            python_tag = ""
+        if not python_tag.startswith("cp"):
+            self.logLine.emit("[INFO] Ekstensi Rust dilewati (tag Python venv tidak terdeteksi); memakai Python.")
+            return False
+        wheel_path = _find_matching_rust_wheel(self.base_dir, python_tag)
+        if not wheel_path:
+            self.logLine.emit(
+                f"[INFO] Wheel opsional mangatranslate_rs untuk {python_tag} tidak ditemukan; mode Python aktif."
+            )
+            return False
+        self.statusChanged.emit(BootstrapText.STATUS_INSTALLING_RUST_WHEEL)
+        try:
+            self._run_command(
+                [venv_python, "-m", "pip", "install", "--no-deps", "--force-reinstall", wheel_path],
+                "Installing optional Rust extension",
+            )
+            return True
+        except Exception as rust_exc:
+            self.logLine.emit(
+                f"[WARN] Gagal memasang ekstensi Rust ({rust_exc}). Aplikasi tetap berjalan dengan fallback Python."
+            )
+            return False
 
     def _find_system_python(self):
         candidates = []

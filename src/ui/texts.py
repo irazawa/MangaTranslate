@@ -238,6 +238,7 @@ class BootstrapText:
     STATUS_CREATING_VENV = "Membuat virtual environment..."
     STATUS_UPGRADING_PIP = "Mengupdate pip..."
     STATUS_INSTALLING_REQUIREMENTS = "Menginstall requirements.txt..."
+    STATUS_INSTALLING_RUST_WHEEL = "Memasang ekstensi opsional Rust (mangatranslate_rs)..."
     STATUS_DOWNLOADING_INPAINT = "Menyiapkan model AI Inpainting bawaan (Big-LaMa)..."
     STATUS_READY = "Setup selesai. Membuka aplikasi..."
     STATUS_FAILED = "Setup gagal. Periksa log di bawah."

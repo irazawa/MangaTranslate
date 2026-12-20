@@ -266,3 +266,19 @@ Satu lintasan 10 halaman per konfigurasi (termasuk pemuatan model pertama). Selu
 - **LaMa Large 512px + Smart Auto 5.2**: unggul telak pada screentone/hair manga B/W (`+11,25 dB` vs Big-LaMa) dan manhwa berwarna/SFX besar (`+1,43–1,86 dB`). Di `001` area 1, Smart Auto memisahkan mask area 1 dari teks screentone di bawahnya sehingga hasil lebih mulus dibanding LaMa Large standalone (yang memperlihatkan echo grid halus saat mask persegi besar menyatu dengan tepi screentone: `interior_std` 3,36 pada `pad512_square` vs 2,33 pada `pad8_native`).
 - **AOT**: sangat ringan (22 MB, 293,3 MB VRAM) dan memadai pada blok warna/gradient lembut, namun lemah pada screentone B/W (9,16 dB) dan menimbulkan sedikit semburat warna merah muda/ungu pada manga grayscale (`001` area 4, `009` area 1). Tidak dimasukkan ke routing otomatis `Smart Auto`.
 - **Halaman `001` area 4**: sebagian glif Jepang masih berada di luar mask merah `001-mask.png` (~50% tertutup), sehingga sisa teks disebabkan keterbatasan generasi mask, bukan hanya model inpainting. Smart Auto tetap menandai area tersebut sebagai `review_artwork`.
+
+## Batch 6 — Packaging, Stress Test & Evaluasi Akhir (`v14.9.9.19`)
+
+Evaluasi lengkap dan keputusan per modul tersedia di [RUST_EVALUATION_REPORT.md](RUST_EVALUATION_REPORT.md).
+
+### Perintah build paket Windows yang dapat diulang
+
+```powershell
+venv\Scripts\python.exe -m rust_core.build_package --update-root-exe --out-dir dist
+venv\Scripts\python.exe benchmarks\batch6_stress.py --out dist\stress_results.json
+```
+
+- Wheel rilis: `mangatranslate_rs-0.4.0-cp311-cp311-win_amd64.whl` (795.737 B, audit PE32+ bersih: hanya DLL OS Windows + `python311.dll`).
+- Launcher EXE: `MangaTranslate.exe` v14.9.9.19 (39.940.577 B / 38,09 MiB, SHA256 `241bd5854ac8c208e296e1267ff5a9030bacf49956f54fa143f9993e6e77c4c4`). `src/ui/bootstrap_setup.py` memasang wheel `mangatranslate_rs` lokal secara otomatis (non-fatal) jika tersedia di `wheels/` atau `rust_core/target/wheels/`.
+- Ringkasan uji Batch 6: memory leak 20 siklus `+0,66 MiB` (`0,00 MiB` di siklus 15→20); stress test 100 halaman (`720` area): mask+geometri `1,13 dtk`, save/load `.manga_proj` v5 `0,10 dtk`, ekspor 100 WebP paralel `10,29 dtk`, CBZ `0,60 dtk`, puncak RAM `553,0 MiB`; uji Windows bersih (`PATH` tanpa Rust/MinGW) + `MangaTranslate.exe` lulus; rollback nyata ke `checkpoint/batch-0` (`v14.9.9.11`) lulus pixel-exact; `cargo test` 12/12, `pytest` 219/219 (aktif + DirectML) dan 217 passed / 2 skipped (`MANGATRANSLATE_DISABLE_RUST=1`).
+- Rekomendasi akhir: pertahankan arsitektur **Hybrid Python + Rust + DirectML**; jangan migrasi UI ke Slint/Tauri untuk saat ini.
