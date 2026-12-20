@@ -1,7 +1,7 @@
 """Application identity and version metadata."""
 
 APP_NAME = "Manga OCR & Typeset Tool"
-APP_VERSION = "14.9.9.16"
+APP_VERSION = "14.9.9.17"
 APP_COPYRIGHT = "Copyright © 2024"
 
 

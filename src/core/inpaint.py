@@ -78,6 +78,15 @@ INPAINT_ENGINE_SPECS: dict[str, InpaintEngineSpec] = {
             ),
         ),
     ),
+    "smart_auto": InpaintEngineSpec(
+        id="smart_auto",
+        label="Smart Auto (Eksperimental)",
+        short_label="Smart Auto (Eksperimental)",
+        badge="Pilihan per area",
+        description="Pilih metode dari piksel sekitar mask. Model lokal yang tidak tersedia diganti Telea.",
+        size_hint="Offline",
+        needs_download=False,
+    ),
     "manga_inpaintor": InpaintEngineSpec(
         id="manga_inpaintor",
         label="Built-in Manga Inpaintor",
@@ -161,6 +170,7 @@ INPAINT_ENGINE_SPECS: dict[str, InpaintEngineSpec] = {
 
 _ENGINE_ORDER = (
     "big_lama",
+    "smart_auto",
     "manga_inpaintor",
     "migan",
     "opencv_ns",
@@ -169,6 +179,8 @@ _ENGINE_ORDER = (
 )
 
 _LEGACY_LABEL_ALIASES: dict[str, str] = {
+    "smart_auto": "smart_auto",
+    "smart auto": "smart_auto",
     "big_lama": "big_lama",
     "big-lama": "big_lama",
     "biglama": "big_lama",
@@ -691,7 +703,7 @@ class InpaintEngineManager:
         chosen = resolve_device("inpaint")
         if req in ("cuda", "directml") and req != chosen:
             return "cpu"
-        if chosen == "directml" and engine_id != "migan":
+        if chosen == "directml" and engine_id not in ("migan", "manga_inpaintor"):
             return "cpu"
         return chosen
 
@@ -754,11 +766,18 @@ class InpaintEngineManager:
                 )
             if progress_cb:
                 progress_cb(4, f"Memuat {spec.short_label} ke {device.upper()}...")
-            inpaint_model = torch.jit.load(paths["manga_inpaintor.jit"], map_location=device)
-            inpaint_model.eval()
-            line_model = torch.jit.load(paths["erika.jit"], map_location=device)
-            line_model.eval()
-            payload = {"model": inpaint_model, "lines": line_model}
+            if device == "directml":
+                from src.core.acceleration import current_export, directml_session
+                if not all(current_export(path) for path in paths.values()):
+                    raise RuntimeError("Refresh ONNX files with python -m rust_core.export_manga")
+                try:
+                    payload = {key: directml_session(os.path.splitext(paths[name])[0] + ".onnx")
+                               for key, name in (("model", "manga_inpaintor.jit"), ("lines", "erika.jit"))}
+                except Exception as exc:
+                    raise RuntimeError(f"Manga Inpaintor DirectML: {exc}") from exc
+            else:
+                payload = {"model": torch.jit.load(paths["manga_inpaintor.jit"], map_location=device).eval(),
+                           "lines": torch.jit.load(paths["erika.jit"], map_location=device).eval()}
         elif spec.id == "migan":
             paths = resolve_engine_model_paths("migan")
             if "migan_traced.pt" not in paths:
@@ -862,39 +881,33 @@ class InpaintEngineManager:
         padded_msk = pad_img_to_modulo(mask, 16)
 
         with torch.inference_mode():
-            gray_t = (
-                torch.from_numpy(np.ascontiguousarray(padded_gray))
-                .unsqueeze(0)
-                .unsqueeze(0)
-                .float()
-                .to(device)
-            )
-            lines_t = torch.clamp(payload["lines"](gray_t), 0.0, 255.0)
-
+            target = "cpu" if device == "directml" else device
+            gray_t = torch.from_numpy(np.ascontiguousarray(padded_gray))[None, None].float().to(target)
+            mask_t = torch.from_numpy(np.ascontiguousarray(padded_msk > 127))[None, None].float().to(target)
             gray_norm = gray_t / 127.5 - 1.0
-            lines_norm = lines_t / 127.5 - 1.0
-            mask_t = (
-                (
-                    torch.from_numpy(np.ascontiguousarray(padded_msk))
-                    .unsqueeze(0)
-                    .unsqueeze(0)
-                    .float()
-                    .to(device)
-                    / 255.0
-                )
-                > 0.5
-            ).float()
-
-            gen = torch.Generator(device=device)
-            gen.manual_seed(42)
-            noise = torch.randn(gray_norm.shape, generator=gen, device=device, dtype=gray_norm.dtype)
-
-            out_t = payload["model"](gray_norm, lines_norm, mask_t, noise)
-            if isinstance(out_t, (tuple, list)):
-                out_t = out_t[0]
-            out_gray = np.clip(out_t[0, 0].detach().cpu().numpy() * 127.5 + 127.5, 0, 255).astype(
-                np.uint8
-            )
+            gen = torch.Generator(device=target).manual_seed(42)
+            noise = torch.randn(gray_norm.shape, generator=gen, device=target, dtype=gray_norm.dtype)
+            model = payload["model"]
+            if device == "directml":
+                try:
+                    lines = payload["lines"].run(None, {"gray": gray_t.numpy()})[0]
+                    out = model.run(None, {
+                        "gray": gray_norm.numpy(), "lines": lines.clip(0, 255) / 127.5 - 1,
+                        "mask": mask_t.numpy(), "noise": noise.numpy(), "ones": np.ones_like(lines),
+                    })[0][0, 0]
+                except Exception as exc:
+                    raise RuntimeError(f"Manga Inpaintor DirectML: {exc}") from exc
+            else:
+                lines = payload["lines"](gray_t).clamp(0, 255) / 127.5 - 1
+                args = (gray_norm, lines, mask_t, noise)
+                schema = getattr(getattr(model, "forward", None), "schema", None)
+                if schema and schema.arguments[-1].name == "ones":
+                    args += (torch.ones_like(gray_norm),)
+                output = model(*args)
+                if isinstance(output, (tuple, list)):
+                    output = output[0]
+                out = output[0, 0].detach().cpu().numpy()
+            out_gray = np.clip(out * 127.5 + 127.5, 0, 255).astype(np.uint8)
 
         out_gray = out_gray[:h, :w]
         out_rgb = cv2.cvtColor(out_gray, cv2.COLOR_GRAY2RGB)
@@ -1094,6 +1107,7 @@ class InpaintEngineManager:
         auto_download: bool = True,
         progress_cb: Callable[[int, str], None] | None = None,
         check_cancel: Callable[[], bool] | None = None,
+        audit: list | None = None,
     ) -> Image.Image:
         """Run inpainting with the chosen built-in or external engine."""
         norm_id = normalize_inpaint_engine_id(engine_id)
@@ -1101,6 +1115,21 @@ class InpaintEngineManager:
         rgb, mask = _normalize_rgb_and_mask(pil_image, pil_mask)
         if int(np.count_nonzero(mask)) == 0:
             return Image.fromarray(rgb)
+
+        if norm_id == "smart_auto":
+            from src.core.smart_inpaint import smart_inpaint
+
+            def render(engine, source, subset):
+                # Never fetch a model implicitly or call an external server.
+                return np.asarray(self.inpaint(
+                    Image.fromarray(source), Image.fromarray(subset), engine,
+                    device=device, auto_download=False, check_cancel=check_cancel,
+                ))
+
+            return Image.fromarray(smart_inpaint(
+                rgb, mask > 127, render, check_cancel=check_cancel,
+                progress_cb=progress_cb, audit=audit,
+            ))
 
         if norm_id in ("opencv_ns", "opencv_telea"):
             if progress_cb:
@@ -1160,16 +1189,33 @@ class InpaintEngineManager:
                     progress_cb(100, f"Inpaint {spec.short_label} selesai.")
                 return Image.fromarray(out_rgb)
 
-            # For Big-LaMa and Manga Inpaintor, crop compactly around mask regions
-            # for any medium/large page so CPU inference stays fast (<1-2s per batch)
-            # instead of running over the entire page canvas.
+            if norm_id == "manga_inpaintor":
+                # Contextual attention grows quadratically. Bound tiles to 384px
+                # and discard their overlapping context, including at page edges.
+                result = rgb.copy()
+                for y in range(0, h, 288):
+                    for x in range(0, w, 288):
+                        if check_cancel and check_cancel():
+                            raise RuntimeError("Inpainting dibatalkan oleh pengguna.")
+                        core = mask[y:y+288, x:x+288]
+                        if not core.any():
+                            continue
+                        bx, by, bw, bh = cv2.boundingRect(core)
+                        left, top = max(0, x+bx-48), max(0, y+by-48)
+                        crop = np.s_[top:y+by+bh+48, left:x+bx+bw+48]
+                        patch = self._run_manga_inpaintor(payload, resolved_device, rgb[crop], mask[crop])
+                        tx, ty = x+bx-left, y+by-top
+                        result[y+by:y+by+bh, x+bx:x+bx+bw] = patch[ty:ty+bh, tx:tx+bw]
+                if progress_cb:
+                    progress_cb(100, f"Inpaint {spec.short_label} selesai.")
+                return Image.fromarray(result)
+
+            # Crop compactly around text when possible.
             rois = _merge_boxes_into_rois(mask, margin=80, min_size=160) if max(h, w) > 384 else []
             roi_area = sum((r[2] - r[0]) * (r[3] - r[1]) for r in rois) if rois else h * w
-            runner_2 = (
-                (lambda c_img, c_msk: self._run_manga_inpaintor(payload, resolved_device, c_img, c_msk))
-                if norm_id == "manga_inpaintor"
-                else (lambda c_img, c_msk: self._run_big_lama(payload, resolved_device, c_img, c_msk))
-            )
+            def runner_2(c_img, c_msk):
+                return self._run_big_lama(payload, resolved_device, c_img, c_msk)
+
             if rois and roi_area < 0.72 * (h * w):
                 out_rgb = self._run_roi_crops(
                     rgb,

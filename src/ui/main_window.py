@@ -1,4 +1,4 @@
-# Manga OCR & Typeset Tool v14.9.9.16
+# Manga OCR & Typeset Tool v14.9.9.17
 # ==============================
 # ?? Import modul bawaan Python
 # ==============================
@@ -8554,6 +8554,7 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
 
             if created_areas:
                 self._qc_page(created_areas, cv_image)
+                self._flag_inpaint_review(created_areas)
                 for payload in created_areas:
                     payload['page_width'] = pil_image.width
                 self.last_created_areas = list(created_areas)
@@ -9259,6 +9260,17 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
                 results[i] = tr
         return results
 
+    def _flag_inpaint_review(self, areas):
+        # Add visual warnings after chapter dialogue has been recorded.
+        boxes = [QRect(*r["bbox"]) for r in getattr(self, "_smart_audit", ()) if r["qc"]]
+        if not boxes:
+            return
+        for area in areas:
+            polygon = area.get("polygon")
+            rect = polygon.boundingRect() if polygon else area.get("rect")
+            if rect and any(box.intersects(rect) for box in boxes):
+                area.setdefault("auto_qc", []).append(FullPageBatchText.QC_INPAINT)
+
     def _run_page_inpaint(self, cv_image, polygons, ai_mask=None, expanded_rects=None):
         """Jalankan inpainting halaman secara cepat: direct bubble fill (<15ms)
         ditambah ROI-cropped IOPaint hanya pada area mask yang bertekstur."""
@@ -9268,7 +9280,15 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
                 mask = ai_mask
             else:
                 mask = self._build_text_pixel_mask(cv_image, polygons, expanded_rects=expanded_rects)
+            from src.core.inpaint import resolve_inpaint_engine_id
+            engine_id = resolve_inpaint_engine_id(self.settings)
+            self._smart_audit = []
             direct_bgr = getattr(self, '_direct_bubble_cleaned_bgr', None)
+            if engine_id == "smart_auto" and direct_bgr is not None:
+                # Smart Auto must see the original surround and the same full mask as QC.
+                mask = mask.copy() if mask is not None else np.zeros(cv_image.shape[:2], np.uint8)
+                mask[np.any(direct_bgr != cv_image, axis=2)] = 255
+                direct_bgr = None
             work_bgr = direct_bgr.copy() if direct_bgr is not None else cv_image.copy()
             cleaned = None
             nz_count = int(cv2.countNonZero(mask)) if mask is not None else 0
@@ -9276,10 +9296,7 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
                 from src.core.inpaint import (
                     engine_display_label,
                     get_inpaint_manager,
-                    resolve_inpaint_engine_id,
                 )
-
-                engine_id = resolve_inpaint_engine_id(self.settings)
                 engine_label = engine_display_label(engine_id, short=True)
                 timeout = max(int(self.settings.get('inpaint_server_timeout') or 0), 600)
                 server_url = str(self.settings.get('inpaint_server_url') or 'http://127.0.0.1:8080')
@@ -9303,7 +9320,7 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
                 _nz_roi, rois, total_roi_area = _ri.extract_page_inpaint_rois(mask, pad_roi)
 
                 try:
-                    if rois and total_roi_area < 0.72 * (w * h):
+                    if engine_id != "smart_auto" and rois and total_roi_area < 0.72 * (w * h):
                         roi_ok = True
                         for x1, y1, x2, y2 in rois:
                             if self._is_cancelled:
@@ -9340,6 +9357,7 @@ Do NOT invent regions and do NOT return placeholder values. If the page has no t
                             auto_download=auto_dl,
                             progress_cb=_emit_inpaint_progress,
                             check_cancel=lambda: bool(self._is_cancelled),
+                            **({"audit": self._smart_audit} if engine_id == "smart_auto" else {}),
                         )
                 except Exception as eng_err:
                     print(f"Inpaint full-page ({engine_label}) gagal — memakai fallback aman: {eng_err}")

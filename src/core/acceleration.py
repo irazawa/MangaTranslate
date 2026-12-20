@@ -111,11 +111,14 @@ def hardware_report():
     from src.core.rfdetr_detector import MODEL_WEIGHTS
     from src.core.inpaint import resolve_engine_model_paths
     engines = []
+    manga = resolve_engine_model_paths("manga_inpaintor")
     for key, name, source in (("detection", "RF-DETR", MODEL_WEIGHTS),
                               ("inpaint", "MI-GAN", resolve_engine_model_paths("migan").get("migan_traced.pt")),
+                              ("inpaint", "Manga Inpaintor", manga.get("manga_inpaintor.jit")),
                               ("ocr", "Manga-OCR", None)):
         device = resolve_device(key).upper()
-        if device == "DIRECTML" and not current_export(source):
+        if device == "DIRECTML" and (not current_export(source) or
+                                     (name == "Manga Inpaintor" and not current_export(manga.get("erika.jit")))):
             device = "CPU (ONNX missing or outdated)"
         engines.append(f"{name} {device}")
     lines.append("  |  ".join(engines))

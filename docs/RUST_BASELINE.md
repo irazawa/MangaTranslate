@@ -190,3 +190,38 @@ venv\Scripts\python.exe -m pytest rust_core/test_acceleration.py rust_core/test_
 ```
 
 Untuk kembali ke CPU pilih CPU di Performance. Untuk kembali ke perilaku sebelum perubahan antrean, gunakan checkpoint/batch-4 di worktree yang terpisah. MANGATRANSLATE_DISABLE_RUST mematikan ekstensi Rust saja. Pengaturan GPU independen.
+
+## Batch 5.1 — Smart Auto dan Manga Inpaintor
+
+Di Settings → Cleanup & Inpaint pilih **Smart Auto (Eksperimental)**. Default tetap Big-LaMa. Smart Auto mencoba warna polos, pola titik berulang yang lolos pemeriksaan periodisitas dua arah, Manga Inpaintor untuk tekstur monokrom, MI-GAN untuk warna, serta Big-LaMa untuk latar lainnya. OpenCV Telea tersedia sebagai cadangan lokal. Pengunduhan otomatis tidak dijalankan oleh Smart Auto.
+
+Smart Auto menjaga piksel di luar mask. Deteksi sisa teks bersifat heuristik dari perubahan piksel, kontras dan pergeseran warna. Sistem dapat mencoba satu metode alternatif dan menandai gambar kompleks di QC Full Page. Tetap periksa garis, wajah, teks yang luput dari mask, serta kemungkinan sambungan antarpotongan. Fitur ini tidak melakukan segmentasi wajah. Model Manga Inpaintor lokal memerlukan input kelima berupa tensor satu. Pemrosesan memakai potongan maksimal 384 × 384 dengan konteks hingga 48 piksel per sisi untuk membatasi memori.
+
+Radeon RX 6600 dapat menjalankan kedua tahap Manga Inpaintor melalui DirectML. Gunakan dependensi Batch 5. Untuk membuat ulang ekspor dari kedua berkas JIT lokal, jalankan `venv\Scripts\python.exe -m rust_core.export_manga` dalam proses terpisah. Penerjemahan operator khusus model ini diuji dengan PyTorch 2.12 dan ONNX opset 17. Pilih Performance → DirectML dan perangkat inpaint Otomatis. Big-LaMa tetap memakai CPU di mesin ini. CUDA belum diuji dengan hardware RTX.
+
+### Pembandingan offline
+
+Jalankan dari root worktree eksperimen dengan salinan arsip tepercaya di Manga/QC_auto dan direktori keluaran baru. Mask menyatukan piksel yang biasanya ditangani direct fill dan mask teks. Semua masukan asli, mask dan PNG hasil disimpan di luar Git. Buka index.html secara lokal.
+
+```powershell
+$out = Join-Path $env:TEMP ("inpaint-" + (Get-Date -Format yyyyMMdd-HHmmss))
+venv\Scripts\python.exe benchmarks/inpaint_qc.py $out prepare
+foreach ($engine in 'big_lama','manga_inpaintor','migan','smart_auto') {
+    venv\Scripts\python.exe benchmarks/inpaint_qc.py $out $engine
+}
+foreach ($engine in 'manga_inpaintor','migan','smart_auto') {
+    venv\Scripts\python.exe benchmarks/inpaint_qc.py $out $engine --device directml
+}
+venv\Scripts\python.exe benchmarks/inpaint_report.py $out
+```
+
+Satu lintasan 10 halaman per konfigurasi. Waktu mencakup pemuatan model pertama dan pergantian model, tanpa OCR, terjemahan, persiapan mask atau penyimpanan PNG. RAM adalah puncak working set proses Windows. VRAM adalah maksimum sampel GPU Process Memory Dedicated Usage untuk proses uji, sehingga lonjakan singkat bisa terlewat. Beban mesin berubah selama percobaan. Hasil tidak menggambarkan waktu Full Page Translate.
+
+| Metode | CPU detik | RAM CPU MiB | RX 6600 + CPU detik | RAM mode RX MiB | VRAM teramati MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Big-LaMa | 128,66 | 2103 | — | — | — |
+| Manga Inpaintor | 95,92 | 1187 | 13,11 | 524 | 807 |
+| MI-GAN | 18,62 | 791 | 1,86 | 406 | 552 |
+| Smart Auto | 5,04 | 761 | 4,77 | 860 | 517 |
+
+Pada 72 area, Smart Auto memilih 67 isian polos, dua pola titik, dua Big-LaMa, satu Manga Inpaintor. Mayoritas balon polos menjelaskan kecepatan dan membatasi generalisasi ke komik berwarna. Hasil CPU dan mode RX identik untuk Smart Auto. Perbedaan maksimum Manga Inpaintor dan MI-GAN satu tingkat kanal. Semua 70 keluaran mempertahankan piksel di luar mask. Inspeksi visual menunjukkan perbaikan pola pada 001 area 2 dan 009 area 1. Halaman 001 area 4 masih berisiko sisa teks di atas ilustrasi. Tidak ada gambar bersih acuan untuk menentukan skor kualitas absolut.

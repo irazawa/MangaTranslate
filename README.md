@@ -4,7 +4,7 @@
 
 Aplikasi ini mendukung input **gambar satuan, folder chapter, file proyek `.manga_proj`, dan dokumen PDF**, dengan seluruh proses berat berjalan di latar belakang agar tampilan aplikasi tetap responsif.
 
-> **Versi saat ini:** `14.9.9.16`
+> **Versi saat ini:** `14.9.9.17`
 
 ![Tampilan Utama Workspace MangaTranslate](docs/images/app_workspace_overview.png)
 
@@ -244,3 +244,5 @@ Setelah perubahan kode selesai dan sebelum commit atau push, naikkan versi aplik
 [Petunjuk build, pengujian QC, dan cara menonaktifkan Rust](docs/RUST_BASELINE.md). Batch 2 menambahkan modul geometri & tata letak Rust opsional (`MANGATRANSLATE_DISABLE_RUST_GEOMETRY=1`), dan Batch 3 menambahkan modul mask & persiapan inpainting Rust opsional (`MANGATRANSLATE_DISABLE_RUST_IMAGING=1`), keduanya dengan fallback Python/OpenCV otomatis.
 
 Batch 5 menyediakan pengaturan **Performance** untuk antrean halaman, PyTorch CUDA, dan DirectML eksperimental pada RF-DETR serta MI-GAN. [Panduan GPU, uji perangkat dan batas kompatibilitas](docs/RUST_BASELINE.md#batch-5--pemrosesan-paralel-dan-gpu-lokal).
+
+Batch 5.1 menambahkan **Smart Auto (Eksperimental)** di Cleanup & Inpaint dan DirectML untuk Manga Inpaintor. [Perbandingan dan panduan offline](docs/RUST_BASELINE.md#batch-51--smart-auto-dan-manga-inpaintor).

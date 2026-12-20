@@ -143,7 +143,7 @@ class SettingsWorkspaceText:
 
 class PerformanceText:
     DEVICE = "Compute device"
-    DEVICE_HINT = "Auto uses CUDA or CPU. Select DirectML for experimental RF-DETR and MI-GAN with ONNX models. Big-LaMa and Manga-OCR use CUDA or CPU."
+    DEVICE_HINT = "Auto uses CUDA or CPU. Select DirectML for experimental RF-DETR, Manga Inpaintor and MI-GAN with ONNX models. Big-LaMa and Manga-OCR use CUDA or CPU."
     DEVICES = (("Auto", "auto"), ("CPU", "cpu"), ("CUDA", "cuda"), ("DirectML", "directml"))
     GPU = "Allow GPU"
     GPU_HINT = "One GPU worker at a time."
@@ -299,6 +299,7 @@ class WorkersText:
 class FullPageBatchText:
     """Teks fitur batch Full-Page Translation (tab Full)."""
 
+    QC_INPAINT = "Periksa hasil Smart Auto pada garis gambar atau sisa teks."
     QC_UNTRANSLATED = "Terjemahan tidak tersedia atau masih memuat teks sumber."
     QC_SMALL = "Teks terlalu kecil untuk lebar halaman. Periksa panjang dialog."
     QC_OVERFLOW = "Teks melewati batas area."
@@ -501,7 +502,7 @@ class InpaintText:
     BRUSH_CANCELLED = "Proses inpainting dibatalkan."
     JOB_STATUS_STARTED = "Menjalankan inpainting..."
     DEVICE_AUTO = "Otomatis (CUDA / DirectML)"
-    DEVICE_HINT = "Otomatis mengikuti Performance. Big-LaMa mendukung CUDA atau CPU. MI-GAN juga mendukung DirectML eksperimental."
+    DEVICE_HINT = "Otomatis mengikuti Performance. Big-LaMa mendukung CUDA atau CPU. MI-GAN dan Manga Inpaintor juga mendukung DirectML eksperimental."
     HARDWARE_CUDA_FMT = "CUDA terdeteksi ({name}). Periksa perangkat aktif di Performance."
     HARDWARE_CHECK = "Buka Performance untuk menguji dukungan CUDA dan DirectML."
     DEVICE_PREFERENCE = "Preferensi perangkat"
