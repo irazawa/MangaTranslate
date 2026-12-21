@@ -1,4 +1,4 @@
-# Manga OCR & Typeset Tool v15.0
+# Manga OCR & Typeset Tool v15.0.1
 import os
 import sys
 import traceback

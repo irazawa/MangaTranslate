@@ -98,3 +98,14 @@ def test_root_exe_and_launcher_helpers(tmp_path):
     assert 5_000_000 < exe.stat().st_size < 65_000_000
     assert launcher_app._needs_first_run_setup(str(tmp_path)) is True
     assert launcher_app._should_start_external_inpainting(str(tmp_path)) is False
+
+
+def test_portable_runtime_skips_venv_setup(tmp_path):
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    (runtime / "python311._pth").write_text("python311.zip\n", encoding="utf-8")
+    (tmp_path / "main.py").write_text("", encoding="utf-8")
+    python, pythonw = launcher_app._venv_python_paths(str(tmp_path))
+    assert Path(python) == runtime / "python.exe"
+    assert Path(pythonw) == runtime / "pythonw.exe"
+    assert launcher_app._needs_first_run_setup(str(tmp_path)) is False

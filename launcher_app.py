@@ -37,6 +37,11 @@ def _prepare_path(base_dir):
 
 
 def _venv_python_paths(base_dir):
+    portable_dir = os.path.join(base_dir, "runtime")
+    portable_python = os.path.join(portable_dir, "python.exe")
+    portable_pythonw = os.path.join(portable_dir, "pythonw.exe")
+    if os.path.isfile(os.path.join(portable_dir, "python311._pth")):
+        return portable_python, portable_pythonw
     scripts_dir = os.path.join(base_dir, "venv", "Scripts")
     return (
         os.path.join(scripts_dir, "python.exe"),
@@ -45,6 +50,9 @@ def _venv_python_paths(base_dir):
 
 
 def _needs_first_run_setup(base_dir):
+    portable_marker = os.path.join(base_dir, "runtime", "python311._pth")
+    if os.path.isfile(portable_marker):
+        return False
     python_exe, pythonw_exe = _venv_python_paths(base_dir)
     main_py = os.path.join(base_dir, "main.py")
     return not os.path.exists(main_py) or (
@@ -144,6 +152,11 @@ def _run_main_app(base_dir):
     meipass = getattr(sys, "_MEIPASS", None)
     for var in ("_MEIPASS2", "QT_PLUGIN_PATH", "QML2_IMPORT_PATH"):
         child_env.pop(var, None)
+    if os.path.isfile(os.path.join(base_dir, "runtime", "python311._pth")):
+        for var in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV"):
+            child_env.pop(var, None)
+        child_env["HF_HOME"] = os.path.join(base_dir, "models-cache", "huggingface")
+        child_env["TORCH_HOME"] = os.path.join(base_dir, "models-cache", "torch")
     if "PATH" in child_env:
         meipass_norm = os.path.normcase(os.path.normpath(meipass)) if meipass else None
         child_env["PATH"] = os.pathsep.join(
