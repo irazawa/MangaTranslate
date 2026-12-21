@@ -13,15 +13,40 @@ _setup_logging()
 
 warnings.filterwarnings("ignore")
 
+# CRITICAL: Preload Windows System32 VC++ 2015-2022 runtime BEFORE importing torch/PyQt5/cv2.
+# PyInstaller's _MEI* bundle and PyQt5/Qt5/bin ship older MSVCP140.dll (14.26), which shadows
+# System32's newer runtime and triggers [WinError 1114] in PyTorch 2.12 c10.dll.
+def _preload_system_vc_runtime():
+    if os.name != "nt":
+        return
+    parts = os.environ.get("PATH", "").split(os.pathsep)
+    cleaned = [p for p in parts if "_mei" not in p.lower()]
+    if len(cleaned) != len(parts):
+        os.environ["PATH"] = os.pathsep.join(cleaned)
+    try:
+        import ctypes
+        sys32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+        for dll in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll"):
+            dll_path = os.path.join(sys32, dll)
+            if os.path.isfile(dll_path):
+                ctypes.WinDLL(dll_path)
+    except OSError as exc:
+        import logging
+        logging.getLogger("mangatranslate").warning("Failed to preload System32 VC++ runtime: %s", exc)
+
+
+_preload_system_vc_runtime()
+
 # CRITICAL: Import torch BEFORE cv2/PyQt5/anything else that loads DLLs.
 # On Windows, OpenCV's DLLs conflict with PyTorch's c10.dll if cv2 is loaded
 # first, causing [WinError 1114] during torch initialisation.
 # Loading torch here pins its DLLs into the process before any other library
 # can interfere.
 try:
-    import torch  # noqa: F401  â€” side-effect import to pre-load DLLs
-except Exception:
-    pass  # torch missing or broken â€” handled gracefully later in config.py
+    import torch  # noqa: F401  — side-effect import to pre-load DLLs
+except Exception as _torch_exc:
+    import logging
+    logging.getLogger("mangatranslate").warning("PyTorch preload failed: %s", _torch_exc)
 
 from PyQt5.QtGui import QIcon, QPalette
 from PyQt5.QtWidgets import QApplication, QMessageBox

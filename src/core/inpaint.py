@@ -807,12 +807,11 @@ class InpaintEngineManager:
         if self._loaded_key is not None and self._loaded_key != target_key:
             self.unload_loaded_model()
 
-        import torch
-
         if check_cancel and check_cancel():
             raise RuntimeError("Inpainting dibatalkan oleh pengguna.")
 
         if spec.id == "big_lama":
+            import torch
             paths = resolve_engine_model_paths("big_lama")
             if "big-lama.pt" not in paths:
                 if not auto_download:
@@ -843,11 +842,10 @@ class InpaintEngineManager:
                 except Exception as exc:
                     raise RuntimeError(f"Manga Inpaintor DirectML: {exc}") from exc
             else:
+                import torch
                 payload = {"model": torch.jit.load(paths["manga_inpaintor.jit"], map_location=device).eval(),
                            "lines": torch.jit.load(paths["erika.jit"], map_location=device).eval()}
         elif spec.id == "lama_large":
-            from src.core.inpaint_models import load_lama_large_checkpoint
-
             paths = resolve_engine_model_paths("lama_large")
             if "lama_large_512px.ckpt" not in paths:
                 if not auto_download:
@@ -871,10 +869,9 @@ class InpaintEngineManager:
                 except Exception as exc:
                     raise RuntimeError(f"LaMa Large DirectML initialization: {exc}") from exc
             else:
+                from src.core.inpaint_models import load_lama_large_checkpoint
                 payload = {"model": load_lama_large_checkpoint(ckpt, device=device)}
         elif spec.id == "aot":
-            from src.core.inpaint_models import load_aot_checkpoint
-
             paths = resolve_engine_model_paths("aot")
             if "aot_inpainting.ckpt" not in paths:
                 if not auto_download:
@@ -898,6 +895,7 @@ class InpaintEngineManager:
                 except Exception as exc:
                     raise RuntimeError(f"AOT DirectML initialization: {exc}") from exc
             else:
+                from src.core.inpaint_models import load_aot_checkpoint
                 payload = {"model": load_aot_checkpoint(ckpt, device=device, fold_ws=True)}
         elif spec.id == "migan":
             paths = resolve_engine_model_paths("migan")
@@ -917,10 +915,12 @@ class InpaintEngineManager:
                 except Exception as exc:
                     raise RuntimeError(f"MI-GAN DirectML initialization: {exc}") from exc
             else:
+                import torch
                 model = torch.jit.load(paths["migan_traced.pt"], map_location=device)
                 model.eval()
                 payload = {"model": model}
         elif spec.id == "sd_inpaint":
+            import torch
             if not is_sd_model_cached(sd_repo_id) and not auto_download:
                 raise FileNotFoundError(
                     f"Model Stable Diffusion Inpaint '{sd_repo_id}' belum diunduh. "
@@ -994,31 +994,35 @@ class InpaintEngineManager:
         return self._composite_unmasked(rgb, mask, out_rgb)
 
     def _run_manga_inpaintor(self, payload: dict, device: str, rgb: np.ndarray, mask: np.ndarray) -> np.ndarray:
-        import torch
-
         h, w = rgb.shape[:2]
         gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
         padded_gray = pad_img_to_modulo(gray, 16)
         padded_msk = pad_img_to_modulo(mask, 16)
 
-        with torch.inference_mode():
-            target = "cpu" if device == "directml" else device
-            gray_t = torch.from_numpy(np.ascontiguousarray(padded_gray))[None, None].float().to(target)
-            mask_t = torch.from_numpy(np.ascontiguousarray(padded_msk > 127))[None, None].float().to(target)
-            gray_norm = gray_t / 127.5 - 1.0
-            gen = torch.Generator(device=target).manual_seed(42)
-            noise = torch.randn(gray_norm.shape, generator=gen, device=target, dtype=gray_norm.dtype)
+        if device == "directml":
+            gray_np = np.ascontiguousarray(padded_gray, dtype=np.float32)[None, None]
+            mask_np = np.ascontiguousarray(padded_msk > 127, dtype=np.float32)[None, None]
+            gray_norm = gray_np / 127.5 - 1.0
+            noise = np.random.default_rng(42).standard_normal(gray_norm.shape).astype(np.float32)
             model = payload["model"]
-            if device == "directml":
-                try:
-                    lines = payload["lines"].run(None, {"gray": gray_t.numpy()})[0]
-                    out = model.run(None, {
-                        "gray": gray_norm.numpy(), "lines": lines.clip(0, 255) / 127.5 - 1,
-                        "mask": mask_t.numpy(), "noise": noise.numpy(), "ones": np.ones_like(lines),
-                    })[0][0, 0]
-                except Exception as exc:
-                    raise RuntimeError(f"Manga Inpaintor DirectML: {exc}") from exc
-            else:
+            try:
+                lines = payload["lines"].run(None, {"gray": gray_np})[0]
+                out = model.run(None, {
+                    "gray": gray_norm, "lines": np.clip(lines, 0, 255) / 127.5 - 1.0,
+                    "mask": mask_np, "noise": noise, "ones": np.ones_like(lines),
+                })[0][0, 0]
+            except Exception as exc:
+                raise RuntimeError(f"Manga Inpaintor DirectML: {exc}") from exc
+            out_gray = np.clip(out * 127.5 + 127.5, 0, 255).astype(np.uint8)
+        else:
+            import torch
+            with torch.inference_mode():
+                gray_t = torch.from_numpy(np.ascontiguousarray(padded_gray))[None, None].float().to(device)
+                mask_t = torch.from_numpy(np.ascontiguousarray(padded_msk > 127))[None, None].float().to(device)
+                gray_norm = gray_t / 127.5 - 1.0
+                gen = torch.Generator(device=device).manual_seed(42)
+                noise = torch.randn(gray_norm.shape, generator=gen, device=device, dtype=gray_norm.dtype)
+                model = payload["model"]
                 lines = payload["lines"](gray_t).clamp(0, 255) / 127.5 - 1
                 args = (gray_norm, lines, mask_t, noise)
                 schema = getattr(getattr(model, "forward", None), "schema", None)
@@ -1028,15 +1032,13 @@ class InpaintEngineManager:
                 if isinstance(output, (tuple, list)):
                     output = output[0]
                 out = output[0, 0].detach().cpu().numpy()
-            out_gray = np.clip(out * 127.5 + 127.5, 0, 255).astype(np.uint8)
+                out_gray = np.clip(out * 127.5 + 127.5, 0, 255).astype(np.uint8)
 
         out_gray = out_gray[:h, :w]
         out_rgb = cv2.cvtColor(out_gray, cv2.COLOR_GRAY2RGB)
         return self._composite_unmasked(rgb, mask, out_rgb)
 
     def _run_migan_crop(self, payload: dict, device: str, crop_rgb: np.ndarray, crop_mask: np.ndarray) -> np.ndarray:
-        import torch
-
         orig_h, orig_w = crop_rgb.shape[:2]
         resized_img = resize_max_size(crop_rgb, 512, interpolation=cv2.INTER_CUBIC)
         resized_msk = resize_max_size(crop_mask, 512, interpolation=cv2.INTER_NEAREST)
@@ -1058,6 +1060,7 @@ class InpaintEngineManager:
                 raise RuntimeError(f"MI-GAN DirectML inference: {exc}") from exc
             output = result[0].transpose(1, 2, 0)
         else:
+            import torch
             with torch.inference_mode():
                 img_t = torch.from_numpy(np.ascontiguousarray(img_f)).unsqueeze(0).to(device)
                 msk_t = torch.from_numpy(np.ascontiguousarray(msk_f)).to(device)
@@ -1079,8 +1082,6 @@ class InpaintEngineManager:
         self, payload: dict, device: str, crop_rgb: np.ndarray, crop_mask: np.ndarray, label: str = "Model"
     ) -> np.ndarray:
         """Shared fixed-512 [0,1] RGB + {0,1} mask runner for LaMa Large 512px and AOT."""
-        import torch
-
         orig_h, orig_w = crop_rgb.shape[:2]
         resized_img = resize_max_size(crop_rgb, 512, interpolation=cv2.INTER_CUBIC)
         resized_msk = resize_max_size(crop_mask, 512, interpolation=cv2.INTER_NEAREST)
@@ -1100,6 +1101,7 @@ class InpaintEngineManager:
                 raise RuntimeError(f"{label} DirectML inference: {exc}") from exc
             out_np = result[0].transpose(1, 2, 0)
         else:
+            import torch
             with torch.inference_mode():
                 img_t = torch.from_numpy(img_f).to(device)
                 msk_t = torch.from_numpy(msk_f).to(device)

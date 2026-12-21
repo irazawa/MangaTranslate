@@ -140,9 +140,21 @@ def _run_main_app(base_dir):
 
     # Built-in Big-LaMa / Manga Inpaintor / MI-GAN / SD berjalan in-process.
     # Jalankan Inpainting\run.bat hanya jika user secara eksplisit memilih iopaint_server.
+    child_env = os.environ.copy()
+    meipass = getattr(sys, "_MEIPASS", None)
+    for var in ("_MEIPASS2", "QT_PLUGIN_PATH", "QML2_IMPORT_PATH"):
+        child_env.pop(var, None)
+    if "PATH" in child_env:
+        meipass_norm = os.path.normcase(os.path.normpath(meipass)) if meipass else None
+        child_env["PATH"] = os.pathsep.join(
+            p
+            for p in child_env["PATH"].split(os.pathsep)
+            if "_mei" not in p.lower()
+            and (not meipass_norm or os.path.normcase(os.path.normpath(p)) != meipass_norm)
+        )
     inpainting_proc = _start_inpainting(base_dir) if _should_start_external_inpainting(base_dir) else None
     try:
-        app_proc = subprocess.Popen([launcher_python, main_py], cwd=base_dir)
+        app_proc = subprocess.Popen([launcher_python, main_py], cwd=base_dir, env=child_env)
         return app_proc.wait()
     except Exception as exc:
         _message_box("MangaTranslate", f"Gagal menjalankan aplikasi utama:\n\n{exc}")
