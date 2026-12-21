@@ -4,7 +4,9 @@
 
 Aplikasi ini mendukung input **gambar satuan, folder chapter, file proyek `.manga_proj`, dan dokumen PDF**, dengan seluruh proses berat berjalan di latar belakang agar tampilan aplikasi tetap responsif.
 
-> **Versi saat ini:** `14.9.9.19`
+> **Versi saat ini:** `15.0`
+
+Versi 15.0 menggunakan editor PyQt5 dan ekstensi Rust untuk geometri, mask, dan pemrosesan gambar. Setup awal memasang wheel lokal untuk Python 3.11 Windows x64. Untuk memperbarui venv yang sudah ada, jalankan `venv\Scripts\python.exe -m pip install --no-deps wheels\mangatranslate_rs-0.4.0-cp311-cp311-win_amd64.whl`. [Evaluasi Hybrid dan DirectML](docs/RUST_EVALUATION_REPORT.md).
 
 ![Tampilan Utama Workspace MangaTranslate](docs/images/app_workspace_overview.png)
 
