@@ -6,18 +6,24 @@ atribut yang dibuat di MangaOCRApp.__init__.
 """
 
 from src.ui.main_window_mixins._imports import *  # noqa: F401,F403
-from src.core.project_archive import collect_typeset_export_files
+from src.core.project_archive import collect_typeset_export_files, is_typeset_output_file, page_export_saved, source_for_export
 from src.core.workers import ArchiveExportWorker
 from src.ui.texts import ExportText
 
 
 class ProjectioMixin:
-    def _build_project_snapshot(self, *, copy_metadata=False):
-        if hasattr(self, '_snapshot_current_image_state'):
+    def _build_project_snapshot(self, *, copy_metadata=False, preview=False):
+        if not preview and hasattr(self, '_snapshot_current_image_state'):
             self._snapshot_current_image_state()
         self.paint_mutex.lock()
         try:
-            serialized_typeset = serialize_typeset_records(self.all_typeset_data or {})
+            records = self.all_typeset_data or {}
+            if preview and self.current_image_path:
+                # Include live edits without committing the canvas just to check its status.
+                key = self.get_current_data_key()
+                records = dict(records)
+                records[key] = dict(records.get(key) or {}, areas=self.typeset_areas, redo=self.redo_stack)
+            serialized_typeset = serialize_typeset_records(records)
             history = list(self.history_entries) if getattr(self, 'history_entries', None) is not None else []
             proof = list(self.proofreader_entries) if getattr(self, 'proofreader_entries', None) is not None else []
             quality = list(self.quality_entries) if getattr(self, 'quality_entries', None) is not None else []
@@ -176,6 +182,8 @@ class ProjectioMixin:
                 continue
             try:
                 qshortcut = QShortcut(QKeySequence(sequence), self)
+                if key == 'complete_page_qc':
+                    qshortcut.setAutoRepeat(False)
                 qshortcut.activated.connect(callback)
                 self._active_shortcuts[key] = qshortcut
             except Exception:
@@ -376,8 +384,10 @@ class ProjectioMixin:
                 self.file_watcher.addPath(self.project_dir)
         except Exception:
             pass
+        self.project_status.reset()
         self.update_file_list()
-        self.save_project(is_auto=True)
+        if not self.save_project(is_auto=True) and getattr(self, "project_save_thread", None) is not None:
+            self._queued_qc_save = (self.project_dir, self.current_project_path)
         try:
             if getattr(self, 'autosave_enabled', True) and getattr(self, 'autosave_timer', None) is not None:
                 if not self.autosave_timer.isActive():
@@ -896,6 +906,7 @@ class ProjectioMixin:
                 dir_paths = self._list_project_image_files(self.project_dir)
             except OSError:
                 dir_paths = []
+            saved_image_path = source_for_export(saved_image_path, dir_paths)
             saved_norm = os.path.normcase(os.path.abspath(saved_image_path))
             exact_matches = [
                 p for p in dir_paths if os.path.normcase(os.path.abspath(p)) == saved_norm
@@ -915,6 +926,7 @@ class ProjectioMixin:
         self.refresh_history_views()
         # Sembunyikan welcome screen, tampilkan canvas
         self.hide_welcome_screen()
+        self.project_status.reset(loaded=True)
         return warnings
 
     def _load_project_from_path(self, file_path, *, show_dialogs=True):
@@ -996,7 +1008,7 @@ class ProjectioMixin:
 
         # ponytail: guard must stay ABOVE the snapshot build — the snapshot serializes the
         # whole project on the GUI thread under paint_mutex, so a rejected save must bail first.
-        if getattr(self, 'project_save_thread', None) and getattr(self, 'project_save_thread', None).isRunning():
+        if getattr(self, 'project_save_thread', None) is not None:
             if not is_auto:
                 self.show_toast("Save in progress", "A project save is already running.", kind="info")
             return False
@@ -1046,6 +1058,7 @@ class ProjectioMixin:
         try:
             snapshot = self._build_project_snapshot(copy_metadata=True)
         except Exception as exc:
+            self.project_status.failed()
             if not is_auto:
                 self.show_banner("project-save-prepare-error", "Project save failed", f"Failed to prepare project data: {exc}", kind="error")
             return False
@@ -1058,6 +1071,7 @@ class ProjectioMixin:
 
         # Store save state
         self.project_save_is_auto = is_auto
+        self.project_status.saving(snapshot)
 
         # Start background worker to write the project file
         worker = ProjectSaveWorker(self.current_project_path, snapshot)
@@ -1085,6 +1099,8 @@ class ProjectioMixin:
         return True
 
     def on_project_save_finished(self, success, message):
+        if not self.project_status.finished(success):
+            return
         is_auto = getattr(self, 'project_save_is_auto', False)
         if not is_auto:
             if success:
@@ -1092,9 +1108,23 @@ class ProjectioMixin:
             elif message != "Project save cancelled.":
                 self.show_banner("project-save-error", "Project save failed", message, kind="error")
 
+    def save_qc_progress(self):
+        # Coalesce rapid review clicks into one more snapshot after the current write.
+        if getattr(self, 'project_save_thread', None) is not None:
+            self._queued_qc_save = (self.project_dir, self.current_project_path)
+        elif not self.save_project(is_auto=True):
+            self.show_banner('qc-save', WorkspaceText.PAGE_FILTER_QC,
+                             WorkspaceText.QC_SAVE_FAILED, kind='warning')
+
     def _on_save_thread_finished(self):
+        if self.sender() is not self.project_save_thread:
+            return
         self.project_save_thread = None
         self.project_save_worker = None
+        queued = getattr(self, '_queued_qc_save', None)
+        self._queued_qc_save = None
+        if queued and queued == (self.project_dir, self.current_project_path):
+            self.save_qc_progress()
 
     def on_project_save_error(self, msg):
         self.show_banner("project-save-error", "Project save failed", msg, kind="error")
@@ -1112,8 +1142,7 @@ class ProjectioMixin:
                 pass
 
         if self.current_project_path and os.path.exists(os.path.dirname(self.current_project_path)):
-            if self.save_project(is_auto=True):
-                self.statusBar().showMessage(f"Project auto-saved at {time.strftime('%H:%M:%S')}", 3000)
+            self.save_project(is_auto=True)
 
     def load_project(self):
         default_dir = self.project_dir or ''
@@ -1295,7 +1324,7 @@ class ProjectioMixin:
             return
 
         # --- Hitung statistik ---
-        total_pages = len([f for f in self.image_files if "_typeset" not in f.lower()])
+        total_pages = len(self.image_files)
         pages_with_typeset = 0
         total_areas = 0
         total_words = 0
@@ -1304,6 +1333,8 @@ class ProjectioMixin:
         model_usage = {}
 
         for key, data in self.all_typeset_data.items():
+            if is_typeset_output_file(key):
+                continue
             areas = data.get('areas', [])
             if areas:
                 pages_with_typeset += 1
@@ -1554,9 +1585,6 @@ class ProjectioMixin:
         self._start_archive_export("CBZ", image_files_to_export, cbz_path)
 
     def check_if_saved(self, file_path):
-        path_part, ext = os.path.splitext(file_path)
-        # Check for common extensions
-        for check_ext in ['.png', '.jpg', '.jpeg', '.webp']:
-            if os.path.exists(f"{path_part}_typeset{check_ext}"):
-                return True
-        return False
+        key = self.get_current_data_key(path=file_path)
+        record = self.all_typeset_data.get(key) or {}
+        return page_export_saved(file_path, record, self.current_pdf_page)

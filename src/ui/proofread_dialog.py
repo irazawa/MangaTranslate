@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from copy import deepcopy
 from functools import partial
 
 from PyQt5.QtCore import Qt, QSignalBlocker
@@ -22,7 +23,9 @@ from PyQt5.QtWidgets import (
 )
 
 from src.core.prompts import format_heart_emoticon_lines
-from src.ui import theme
+from src.core.qc_review import is_reviewed, set_reviewed
+from src.core.project_archive import is_typeset_output_file
+from src.ui import theme, texts_proofread as ReviewText
 from src.ui.icons import app_icon
 from src.ui.texts import WorkspaceText
 
@@ -32,11 +35,15 @@ def _review_notes(area):
     return notes if isinstance(notes, dict) else {}
 
 
-def auto_qc_message(area):
+def _warning_text(area):
     warnings = _review_notes(area).get("auto_qc")
     if not isinstance(warnings, list):
         return ""
     return "\n".join(w.strip() for w in warnings if isinstance(w, str) and w.strip())
+
+
+def auto_qc_message(area):
+    return "" if is_reviewed(area) else _warning_text(area)
 
 
 class ChapterProofreadDialog(QDialog):
@@ -92,6 +99,16 @@ class ChapterProofreadDialog(QDialog):
                 gridline-color: {c['border']};
                 selection-background-color: {c['card']};
                 selection-color: {c['accent']};
+            }}
+            QTableWidget::item {{
+                padding: 2px 4px;
+            }}
+            QTableWidget QPushButton {{
+                padding: 2px 6px;
+                min-height: 22px;
+            }}
+            QTableWidget QPushButton:disabled {{
+                color: {c['muted']};
             }}
             QHeaderView::section {{
                 background-color: {c['card']};
@@ -163,19 +180,22 @@ class ChapterProofreadDialog(QDialog):
             "Untranslated / Empty",
             "Current Page Only",
             "Short / Flagged (<3 chars)",
+            ReviewText.FILTER_PENDING,
+            ReviewText.FILTER_DONE,
             WorkspaceText.AUTO_QC_FILTER,
         ])
         self.filter_combo.currentIndexChanged.connect(self._populate_table)
         filter_row.addWidget(self.filter_combo, 1)
         root.addLayout(filter_row)
 
-        self.table = QTableWidget(0, 5)
+        self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels([
             "Page / Bubble",
             "Original / OCR Text",
             "Translation (Editable)",
             "Jump",
             WorkspaceText.AUTO_QC_HEADER,
+            ReviewText.HEADER,
         ])
         self.table.setAlternatingRowColors(True)
         self.table.setWordWrap(True)
@@ -192,7 +212,9 @@ class ChapterProofreadDialog(QDialog):
         hh.setSectionResizeMode(2, QHeaderView.Stretch)
         hh.setSectionResizeMode(3, QHeaderView.Fixed)
         hh.setSectionResizeMode(4, QHeaderView.Stretch)
+        hh.setSectionResizeMode(5, QHeaderView.ResizeToContents)
         self.table.setColumnWidth(3, 84)
+        self.table.verticalHeader().setMinimumSectionSize(40)
         self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.table.itemChanged.connect(self._on_item_changed)
         root.addWidget(self.table, 1)
@@ -253,7 +275,7 @@ class ChapterProofreadDialog(QDialog):
 
         # Include any extra project records (e.g., multi-page PDF keys) not in flat image_files list
         for key, rec in all_data.items():
-            if not key or key in seen_keys or not isinstance(rec, dict):
+            if not key or key in seen_keys or not isinstance(rec, dict) or is_typeset_output_file(key):
                 continue
             areas = (
                 list(getattr(mw, "typeset_areas", []) or [])
@@ -285,17 +307,12 @@ class ChapterProofreadDialog(QDialog):
                 if idx >= 0:
                     self.page_combo.setCurrentIndex(idx)
 
-        total_bubbles = 0
-        translated_bubbles = 0
         pages_with_bubbles = 0
         for key, file_path, page_label, areas in sources:
             if areas:
                 pages_with_bubbles += 1
             for area_idx, area in enumerate(areas):
                 ocr_txt, tl_txt, hist_id = self._area_values(area)
-                total_bubbles += 1
-                if tl_txt.strip():
-                    translated_bubbles += 1
                 uid = (key, area_idx)
                 entry = {
                     "uid": uid,
@@ -308,16 +325,26 @@ class ChapterProofreadDialog(QDialog):
                     "orig_ocr": ocr_txt,
                     "orig_tl": tl_txt,
                     "auto_qc": auto_qc_message(area),
+                    "warnings": deepcopy(_review_notes(area).get("auto_qc")),
+                    "reviewed": is_reviewed(area),
                 }
                 self._entries.append(entry)
                 self._entry_by_uid[uid] = entry
 
-        empty_count = max(0, total_bubbles - translated_bubbles)
-        self.chapter_summary_label.setText(
-            f"{len(sources)} Pages ({pages_with_bubbles} with bubbles) · {total_bubbles} Bubbles · {translated_bubbles} Translated · {empty_count} Empty"
-        )
+        self._page_counts = len(sources), pages_with_bubbles
         self._populate_table()
         self._update_pending_label()
+
+    def _update_progress(self):
+        pages, pages_with_bubbles = self._page_counts
+        total_bubbles = len(self._entries)
+        translated_bubbles = sum(bool(e["orig_tl"].strip()) for e in self._entries)
+        empty_count = total_bubbles - translated_bubbles
+        done = sum(e["reviewed"] for e in self._entries)
+        self.chapter_summary_label.setText(
+            f"{pages} Pages ({pages_with_bubbles} with bubbles) · {total_bubbles} Bubbles · {translated_bubbles} Translated · {empty_count} Empty · "
+            + ReviewText.PROGRESS.format(done=done, total=total_bubbles, pending=total_bubbles - done)
+        )
 
     def _effective_values(self, entry: dict) -> tuple[str, str]:
         patch = self._pending_edits.get(entry["uid"])
@@ -334,6 +361,10 @@ class ChapterProofreadDialog(QDialog):
             return False
         if filter_mode == "Current Page Only" and entry["key"] != current_key:
             return False
+        if filter_mode == ReviewText.FILTER_PENDING and entry["reviewed"]:
+            return False
+        if filter_mode == ReviewText.FILTER_DONE and not entry["reviewed"]:
+            return False
         if filter_mode == WorkspaceText.AUTO_QC_FILTER and not entry["auto_qc"]:
             return False
         if filter_mode == "Short / Flagged (<3 chars)":
@@ -347,6 +378,7 @@ class ChapterProofreadDialog(QDialog):
         return True
 
     def _populate_table(self):
+        self._update_progress()
         mw = self.main_window
         current_key = mw.get_current_data_key() if getattr(mw, "current_image_path", None) else None
         search_q = (self.search_input.text() or "").strip().lower()
@@ -391,8 +423,68 @@ class ChapterProofreadDialog(QDialog):
                 qc_item.setFlags(qc_item.flags() & ~Qt.ItemIsEditable)
                 qc_item.setForeground(QColor(theme.COLORS["warning"]))
                 self.table.setItem(row_idx, 4, qc_item)
+                review = QPushButton()
+                review.setAutoDefault(False)
+                review.setCursor(Qt.PointingHandCursor)
+                review.clicked.connect(partial(self._toggle_review, entry["uid"]))
+                self.table.setCellWidget(row_idx, 5, review)
+                self._sync_review_button(row_idx, entry)
         finally:
             self._populating_table = False
+
+    def _sync_review_button(self, row, entry):
+        button = self.table.cellWidget(row, 5)
+        done = entry["reviewed"]
+        button.setText(ReviewText.DONE if done else ReviewText.PENDING)
+        button.setIcon(app_icon("check", theme.COLORS["success"], 14) if done else app_icon("clock", theme.COLORS["warning"], 14))
+        edited = entry["uid"] in self._pending_edits
+        button.setEnabled(not edited)
+        button.setToolTip(ReviewText.APPLY_FIRST if edited else ReviewText.REOPEN if done else ReviewText.COMPLETE)
+
+    def _current_areas(self, entry, current_key):
+        """Reject stale rows before writing text or acknowledging warnings."""
+        mw = self.main_window
+        key, index = entry["uid"]
+        if key == current_key:
+            areas = mw.typeset_areas
+        else:
+            areas = (mw.all_typeset_data.get(key) or {}).get("areas") or []
+        if index < len(areas):
+            area = areas[index]
+            if ((area is entry["area"] or entry["history_id"])
+                    and self._area_values(area) == (entry["orig_ocr"], entry["orig_tl"], entry["history_id"])
+                    and _review_notes(area).get("auto_qc") == entry["warnings"]
+                    and is_reviewed(area) == entry["reviewed"]):
+                return areas
+        self.status_summary_label.setText(ReviewText.STALE)
+        return None
+
+    def _toggle_review(self, uid):
+        if uid in self._pending_edits:
+            return
+        mw = self.main_window
+        current_key = mw.get_current_data_key() if getattr(mw, "current_image_path", None) else None
+        entry = self._entry_by_uid[uid]
+        areas = self._current_areas(entry, current_key)
+        if areas is None:
+            return
+        key, index = uid
+        area = areas[index]
+        set_reviewed(area, not entry["reviewed"])
+        entry.update(area=area, reviewed=is_reviewed(area), auto_qc=auto_qc_message(area))
+        if key == current_key and hasattr(mw, "_update_typeset_record"):
+            mw._update_typeset_record(key, areas=areas)
+        self._populate_table()
+        if hasattr(mw, "_refresh_file_list_statuses"):
+            mw._refresh_file_list_statuses()
+        self._save_progress()
+
+    def _save_progress(self):
+        mw = self.main_window
+        if hasattr(mw, "save_qc_progress"):
+            mw.save_qc_progress()
+        elif hasattr(mw, "save_project"):
+            mw.save_project(is_auto=True)
 
     def _on_item_changed(self, item: QTableWidgetItem):
         if self._populating_table or item is None:
@@ -416,6 +508,7 @@ class ChapterProofreadDialog(QDialog):
             self._pending_edits.pop(uid, None)
         else:
             self._pending_edits[uid] = {"ocr": new_ocr, "tl": new_tl}
+        self._sync_review_button(row, entry)
         self._update_pending_label()
 
     def _update_pending_label(self):
@@ -487,6 +580,9 @@ class ChapterProofreadDialog(QDialog):
         mw = self.main_window
         current_key = mw.get_current_data_key() if getattr(mw, "current_image_path", None) else None
         modified_keys = {uid[0] for uid in self._pending_edits}
+        targets = {uid: self._current_areas(self._entry_by_uid[uid], current_key) for uid in self._pending_edits}
+        if any(areas is None for areas in targets.values()):
+            return 0
         if current_key and current_key in modified_keys and hasattr(mw, "_push_undo_snapshot"):
             mw._push_undo_snapshot("Chapter Proofread Edit")
 
@@ -499,18 +595,8 @@ class ChapterProofreadDialog(QDialog):
         applied = 0
         for uid, patch in list(self._pending_edits.items()):
             key, area_idx = uid
-            entry = self._entry_by_uid.get(uid)
-            if entry is None:
-                continue
-
-            if key == current_key:
-                target_areas = getattr(mw, "typeset_areas", []) or []
-            else:
-                rec = (getattr(mw, "all_typeset_data", {}) or {}).get(key) or {}
-                target_areas = rec.get("areas", []) or []
-
-            if not (0 <= area_idx < len(target_areas)):
-                continue
+            entry = self._entry_by_uid[uid]
+            target_areas = targets[uid]
             area = target_areas[area_idx]
 
             new_ocr = patch["ocr"]
@@ -535,9 +621,10 @@ class ChapterProofreadDialog(QDialog):
                         area.text = new_tl
 
             # The warning describes the old pair, not the reviewed edit.
-            if entry["auto_qc"] and (new_ocr != entry["orig_ocr"] or new_tl != entry["orig_tl"]):
+            if new_ocr != entry["orig_ocr"] or new_tl != entry["orig_tl"]:
+                set_reviewed(area, False)
                 _review_notes(area).pop("auto_qc", None)
-                entry["auto_qc"] = ""
+                entry.update(area=area, auto_qc="", warnings=None, reviewed=False)
             hist_id = entry.get("history_id")
             if hist_id and hist_id in hist_map:
                 h_entry = hist_map[hist_id]
@@ -570,8 +657,7 @@ class ChapterProofreadDialog(QDialog):
             mw.refresh_history_views()
         if hasattr(mw, "update_undo_redo_buttons_state"):
             mw.update_undo_redo_buttons_state()
-        if hasattr(mw, "save_project"):
-            mw.save_project(is_auto=True)
+        self._save_progress()
         if hasattr(mw, "show_toast"):
             mw.show_toast("Proofread Applied", f"Applied edits to {applied} bubble(s).", kind="success")
         return applied

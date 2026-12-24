@@ -115,6 +115,7 @@ DEFAULT_UI_FONT = "'Outfit', 'Inter', 'Segoe UI', sans-serif"
 DEFAULT_CODE_FONT = "ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace"
 
 APPEARANCE_DEFAULTS = {
+    "workspace_layout": "modern",
     "mode": "dark",
     "dark_theme": "codex",
     "light_theme": "daylight",
@@ -173,6 +174,7 @@ def normalize_appearance_settings(raw: dict | None) -> dict:
     if isinstance(raw, dict):
         settings.update(raw)
 
+    settings["workspace_layout"] = _normalize_choice(settings.get("workspace_layout"), {"modern", "classic"}, "modern")
     settings["mode"] = _normalize_choice(settings.get("mode"), {"dark", "light", "system"}, "dark")
     settings["dark_theme"] = _normalize_choice(settings.get("dark_theme"), set(DARK_THEME_PRESETS), "codex")
     settings["light_theme"] = _normalize_choice(settings.get("light_theme"), set(LIGHT_THEME_PRESETS), "daylight")

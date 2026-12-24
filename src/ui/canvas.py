@@ -978,7 +978,7 @@ class TypesetArea:
         self.ensure_defaults()
 
     @staticmethod
-    def font_to_dict(font):
+    def font_to_dict(font, display_name=None):
         manager = get_font_manager()
         data = {
             'family': font.family(),
@@ -989,10 +989,10 @@ class TypesetArea:
             'letterSpacing': font.letterSpacing(),
             'letterSpacingType': font.letterSpacingType(),
         }
-        if manager:
-            display_name = manager.display_name_for_font(font, fallback=None)
-            if display_name:
-                data['displayName'] = display_name
+        if not display_name and manager:
+            display_name = manager.display_name_for_font(font)
+        if display_name:
+            data['displayName'] = display_name
         return data
 
     @staticmethod
@@ -1056,7 +1056,7 @@ class TypesetArea:
             if isinstance(font_info, QFont):
                 seg_copy['font'] = cls.font_to_dict(font_info)
             elif isinstance(font_info, dict):
-                seg_copy['font'] = cls.font_to_dict(cls.font_from_dict(font_info))
+                seg_copy['font'] = cls.font_to_dict(cls.font_from_dict(font_info), font_info.get('displayName'))
             else:
                 seg_copy['font'] = fallback_font_dict
             seg_copy['color'] = seg_copy.get('color') or fallback_color
@@ -1299,6 +1299,8 @@ class TypesetArea:
             locked=locked,
             name=name,
         )
+        if isinstance(data.get('font'), dict) and data['font'].get('displayName'):
+            area.font_info['displayName'] = data['font']['displayName']
         return area
     
     def get_font(self):
@@ -1408,9 +1410,9 @@ class TypesetArea:
             else:
                 seg_font['pointSize'] = round(target_pt, 1)
 
-    def apply_font(self, font):
+    def apply_font(self, font, display_name=None):
         """Sync font_info and single-style text_segments when panel font changes."""
-        new_dict = self.font_to_dict(font)
+        new_dict = self.font_to_dict(font, display_name)
         old_pt = coerce_float((getattr(self, 'font_info', None) or {}).get('pointSize', 14.0), default=14.0, minimum=1.0)
         self.font_info = new_dict
         segments = getattr(self, 'text_segments', None)

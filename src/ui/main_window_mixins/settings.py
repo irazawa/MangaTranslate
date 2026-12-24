@@ -101,6 +101,9 @@ class SettingsMixin:
         self.current_theme = resolved.get('effective_mode', 'dark')
         self.setStyleSheet(app_stylesheet())
         self._refresh_theme_dependent_styles()
+        controller = getattr(self, 'workspace_controller', None)
+        if controller is not None:
+            controller.set_layout(resolved['settings']['workspace_layout'])
         return resolved
 
     def apply_defaults_from_settings(self, apply_runtime_controls=True):

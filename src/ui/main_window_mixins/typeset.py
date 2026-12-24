@@ -18,7 +18,7 @@ class TypesetMixin:
         # Build current font info
         font = self._build_current_font()
         if hasattr(area, 'apply_font'):
-            area.apply_font(font)
+            area.apply_font(font, self.font_dropdown.currentText())
         else:
             area.font_info = area.font_to_dict(font)
         if hasattr(self, 'typeset_color'):
@@ -77,11 +77,18 @@ class TypesetMixin:
 
         # Synchronize font family and size
         if hasattr(self, 'font_dropdown'):
-            font_family = area.font_info.get('family', 'Arial')
-            idx = self.font_dropdown.findText(font_family)
-            if idx != -1:
+            # Dropdown labels are file names, which can differ from Qt families.
+            font = area.get_font()
+            display = area.font_info.get('displayName')
+            if not display or self.font_manager.create_qfont(display).family() != font.family():
+                display = self.font_manager.display_name_for_font(font, fallback=font.family())
+            if self.font_dropdown.findText(display) < 0:
+                with QSignalBlocker(self.font_group_combo):
+                    self.font_group_combo.setCurrentText('All')
+                self._populate_typeset_font_dropdown(display)
+            else:
                 with QSignalBlocker(self.font_dropdown):
-                    self.font_dropdown.setCurrentIndex(idx)
+                    self.font_dropdown.setCurrentText(display)
 
         if hasattr(self, 'font_size_spin'):
             with QSignalBlocker(self.font_size_spin):
@@ -103,13 +110,8 @@ class TypesetMixin:
             with QSignalBlocker(self.underline_toggle):
                 self.underline_toggle.setChecked(bool(area.font_info.get('underline', False)))
 
-        if hasattr(self, 'line_spacing_input'):
-            with QSignalBlocker(self.line_spacing_input):
-                self.line_spacing_input.setValue(area.line_spacing)
-
-        if hasattr(self, 'char_spacing_input'):
-            with QSignalBlocker(self.char_spacing_input):
-                self.char_spacing_input.setValue(area.char_spacing)
+        self._set_line_spacing_value(area.line_spacing)
+        self._set_char_spacing_value(area.char_spacing)
 
         # Synchronize layout buttons
         if hasattr(self, 'typeset_alignment'):
@@ -168,6 +170,8 @@ class TypesetMixin:
                         bezier[1].get('x', 0.75),
                         bezier[1].get('y', 0.2)
                     )
+
+        self._update_typeset_preview()
 
     def _create_typeset_tab_legacy(self):
         """Legacy placeholder retained for backward compatibility."""
@@ -727,6 +731,8 @@ class TypesetMixin:
             strip_pre_inpaint_state(record)
             record['pre_inpaint_image_png'] = pre_inpaint_image_png
         self.all_typeset_data[key] = record
+        if hasattr(self, 'project_status'):
+            self.project_status.schedule.emit()
         return record
 
     def _typeset_button_stylesheet(self):
@@ -952,6 +958,8 @@ class TypesetMixin:
             traceback.print_exc()
 
     def redraw_all_typeset_areas(self, refresh_layers=True):
+        if hasattr(self, 'project_status'):
+            self.project_status.schedule.emit()
         if not self.original_pixmap: return
         # Protect pixmap assignment and painting from concurrent access
         if hasattr(self, 'deferred_typeset_timer'):

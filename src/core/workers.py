@@ -37,6 +37,7 @@ from src.utils.helpers import *
 from src.utils.geometry import *
 from src.core.models import EnhancedResult
 from src.core.cache import ocr_translation_cache, ResultCache
+from src.core.prompts import indonesian_slang_rule
 from src.core.project_archive import (
     ProjectWriteCancelledError,
     decode_cleaned_image,
@@ -629,7 +630,7 @@ class BatchProcessorWorker(QObject):
                                     "role": "system",
                                     "content": (
                                         f"You are an expert manga translator. Translate into {target_lang}. "
-                                        f"Only return raw translation text."
+                                        f"Only return raw translation text.{indonesian_slang_rule(target_lang, [text])}"
                                     )
                                 },
                                 {"role": "user", "content": text}
@@ -658,7 +659,7 @@ As an expert manga translator, your task is to translate a batch of numbered tex
 2. Maintain the original numbering in your response. Each translation must start with its corresponding number (e.g., "1. ", "2. ").
 3. If a snippet is untranslatable or nonsensical, return the original number followed by "[N/A]".
 
-{prompt_enhancements}
+{prompt_enhancements}{indonesian_slang_rule(target_lang, ocr_texts)}
 
 Snippets to Translate:
 {numbered_ocr_text}
@@ -793,10 +794,9 @@ class BatchSaveWorker(QObject):
                     save_path = f"{path_part}_typeset{out_ext}"
 
                     data_key = self.main_app.get_current_data_key(path=file_path)
-                    typeset_data = self.typeset_data.get(data_key, {'areas': []})
-                    areas = typeset_data['areas']
-                    if not areas:
-                        continue  # Lewati jika tidak ada yang perlu di-typeset
+                    # Selected pages can be untouched or cleaned without any text overlays.
+                    typeset_data = self.typeset_data.get(data_key, {})
+                    areas = typeset_data.get('areas') or ()
 
                     pil_image = decode_cleaned_image(
                         typeset_data,

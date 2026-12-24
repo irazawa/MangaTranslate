@@ -1,4 +1,4 @@
-# Manga OCR & Typeset Tool v14.9.9.16
+# Manga OCR & Typeset Tool v15.1.2
 # ==============================
 # ?? Import modul bawaan Python
 # ==============================
@@ -38,6 +38,7 @@ import importlib
 import requests
 
 from src.core.config import *
+from src.core.project_archive import is_typeset_output_file
 from src.ui.widgets import *
 from src.ui.panels import *
 from src.ui.notifications import notify_banner, notify_toast
@@ -1300,6 +1301,17 @@ class SettingsCenterDialog(QDialog):
         theme_vbox.setSpacing(4)
         theme_vbox.setContentsMargins(0, 8, 0, 8)
 
+        self.workspace_layout_combo = QComboBox()
+        self.workspace_layout_combo.setFixedWidth(180)
+        for value, label in AppearanceText.WORKSPACE_CHOICES:
+            self.workspace_layout_combo.addItem(label, value)
+        self._combo_set_data(self.workspace_layout_combo, cfg["workspace_layout"])
+        theme_vbox.addWidget(self._make_option_row(
+            AppearanceText.WORKSPACE_LABEL,
+            AppearanceText.WORKSPACE_DESC,
+            self.workspace_layout_combo,
+        ))
+
         self.appearance_mode_combo = QComboBox()
         self.appearance_mode_combo.setFixedWidth(180)
         for value, label in AppearanceText.MODES:
@@ -1449,6 +1461,7 @@ class SettingsCenterDialog(QDialog):
 
     def _collect_appearance_settings(self):
         cfg = normalize_appearance_settings(SETTINGS.get('appearance', {}))
+        cfg['workspace_layout'] = self.workspace_layout_combo.currentData()
         cfg['mode'] = self.appearance_mode_combo.currentData() or cfg['mode']
         cfg['dark_theme'] = self.dark_theme_combo.currentData() or cfg['dark_theme']
         for key, edit in self.appearance_color_edits.items():
@@ -2479,7 +2492,7 @@ class BatchSaveDialog(QDialog):
     def populate_list(self):
         self.list_widget.clear()
         for file_path in self.all_files:
-            if "_typeset" in file_path.lower():
+            if is_typeset_output_file(file_path):
                 continue
             item = QListWidgetItem(os.path.basename(file_path))
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)

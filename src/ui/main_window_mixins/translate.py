@@ -9,8 +9,10 @@ import logging
 from PyQt5.QtGui import QGuiApplication, QRawFont, QTextOption
 
 from src.ui.main_window_mixins._imports import *  # noqa: F401,F403
+from src.core.project_archive import is_typeset_output_file
 from src.core.prompts import (
     build_openrouter_translate_messages,
+    indonesian_slang_rule,
     clean_ai_text_output,
     extract_chat_completion_text,
 )
@@ -27,6 +29,7 @@ class TranslateMixin:
 
         # ── Header summary card ───────────────────────────────────────────────
         hero = QFrame()
+        self.ocr_hero = hero
         hero.setStyleSheet(
             f"QFrame {{ background: {theme.COLORS['card']}; border: 1px solid {theme.COLORS['border']}; "
             f"border-left: 3px solid {theme.COLORS['accent']}; border-radius: 8px; }}"
@@ -95,6 +98,7 @@ class TranslateMixin:
         ocr_v.addWidget(self.force_ai_ocr_checkbox)
 
         cfg_ocr_btn = QPushButton("OCR Providers (Settings)")
+        self.ocr_providers_button = cfg_ocr_btn
         cfg_ocr_btn.setMinimumWidth(0)
         cfg_ocr_btn.setToolTip("Configure AI OCR Providers in Settings")
         cfg_ocr_btn.setIcon(app_icon("settings", theme.COLORS['text'], size=14))
@@ -141,16 +145,13 @@ class TranslateMixin:
 
         # ── Shortcut to Full-Page Tab ─────────────────────────────────────────
         open_full_btn = QPushButton("Open Full-Page Translate")
+        self.open_full_button = open_full_btn
         open_full_btn.setMinimumWidth(0)
         open_full_btn.setMinimumHeight(36)
         open_full_btn.setToolTip("Open the Full tab to auto-translate current or multiple pages")
         open_full_btn.setIcon(app_icon("rocket", theme.COLORS["bg"], 14))
         open_full_btn.setIconSize(QSize(14, 14))
         open_full_btn.setStyleSheet(compact_primary_button_qss())
-        open_full_btn.clicked.connect(
-            lambda: self.tabs.setCurrentWidget(self._full_translate_tab)
-            if getattr(self, '_full_translate_tab', None) is not None else None
-        )
         layout.addWidget(open_full_btn)
 
         layout.addStretch()
@@ -170,6 +171,8 @@ class TranslateMixin:
             self._update_full_tab_hints()
 
     def _update_full_tab_hints(self):
+        if getattr(self, 'modern_ocr', None) is not None:
+            self.modern_ocr.refresh()
         hint_lbl = getattr(self, 'full_mode_hint_label', None)
         summary_lbl = getattr(self, 'full_pipeline_summary_label', None)
         cleanup_cfg = SETTINGS.get('cleanup', {}) if isinstance(SETTINGS.get('cleanup'), dict) else {}
@@ -599,6 +602,9 @@ class TranslateMixin:
         try:
             model = genai.GenerativeModel(model_name)
             prompt_enhancements = self._build_prompt_enhancements(settings)
+            prompt_enhancements += indonesian_slang_rule(
+                target_lang, [text_to_translate], ocr_results if is_enhanced else None
+            )
 
             base_rule = (
                 f"Your response must ONLY contain the final translation in {target_lang}, as RAW plain text.\n"
@@ -699,6 +705,9 @@ class TranslateMixin:
             # --- Build prompts ---
             prompt_enhancements = self._build_prompt_enhancements(settings) if hasattr(self, "_build_prompt_enhancements") else ""
             target_lang = (target_lang or "Indonesian").strip()
+            prompt_enhancements += indonesian_slang_rule(
+                target_lang, [text_to_translate], ocr_results if is_enhanced else None
+            )
 
             base_rule = (
                 f"Output ONLY the final translation in {target_lang}, as RAW plain text. "
@@ -1305,13 +1314,7 @@ class TranslateMixin:
 
     # ── Batch Full-Page Translation ────────────────────────────────────
 
-    @staticmethod
-    def _is_typeset_output_file(path) -> bool:
-        """True bila file itu sendiri adalah hasil simpan *_typeset (mis. 01_typeset.png)."""
-        if not path:
-            return False
-        stem = os.path.splitext(os.path.basename(str(path)))[0].lower()
-        return stem.endswith('_typeset') or '_typeset' in stem
+    _is_typeset_output_file = staticmethod(is_typeset_output_file)
 
     def _has_typeset_pair(self, path) -> bool:
         """True bila halaman asli (mis. 01.jpg) sudah punya hasil *_typeset di disk atau di daftar file."""

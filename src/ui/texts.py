@@ -20,7 +20,7 @@ class NavText:
 class ActionText:
     HELP_USAGE_MENU = "Help & Usage..."
     FULL_PAGE_TRANSLATE = "Terjemahkan Halaman Ini"
-    NEW_PROJECT_AUTOSAVED = "New project created and auto-saved."
+    NEW_PROJECT_AUTOSAVED = "New project created."
 
 
 class DialogText:
@@ -165,6 +165,9 @@ class PerformanceText:
 
 
 class AppearanceText:
+    WORKSPACE_LABEL = 'Workspace layout'
+    WORKSPACE_DESC = 'Modern adds page filters and compact navigation. Classic keeps the original layout. Both support pinned tools.'
+    WORKSPACE_CHOICES = (('modern', 'Modern'), ('classic', 'Classic'))
     CARD_THEME = "Theme"
     CARD_COLORS = "Colors"
     CARD_INTERFACE = "Interface"
@@ -251,9 +254,31 @@ class BootstrapText:
 
 
 class WorkspaceText:
+    PAGE_FILTER_ALL = 'All'
+    PAGE_FILTER_QC = 'QC'
+    PAGE_FILTER_PENDING = 'Pending'
+    PAGE_QC_HINT = 'Review pages with bubbles, completed pages, or unresolved warnings'
+    QC_TODO = 'To do'
+    QC_DONE = 'Done'
+    QC_ALERTS = 'Alerts'
+    QC_PROGRESS = 'QC · {done}/{total} pages done · {left} to review'
+    QC_PROGRESS_HINT = 'Only pages with bubbles count toward QC. Saving or exporting does not approve them.'
+    QC_MARK_PAGE = 'Complete page QC'
+    QC_REOPEN_PAGE = 'Reopen page QC'
+    QC_PAGE_HINT = 'Mark all bubbles on the current page as checked, including any automatic warnings.'
+    QC_REOPEN_HINT = 'Return all bubbles on this page to review and restore their warnings.'
+    QC_NO_AREAS = 'This page has no bubbles to review.'
+    QC_NEXT = 'Next QC'
+    QC_NEXT_HINT = 'Go to the next page with unchecked bubbles'
+    QC_BADGE_DONE = '[QC done]'
+    QC_BADGE_TODO = '[QC {done}/{total}]'
+    QC_DETAIL = 'QC · {done}/{total} bubbles checked'
+    QC_SAVE_FAILED = 'QC is updated in memory. Save the project to keep your review.'
+    PAGE_PENDING_HINT = 'Untranslated or partially typeset pages'
+    PAGE_NO_MATCH = 'No matching pages'
     AUTO_QC_HEADER = "QC otomatis"
     AUTO_QC_FILTER = "Peringatan QC otomatis"
-    AUTO_QC_BADGE = "[QC {count}]"
+    AUTO_QC_BADGE = "[QC {count} ⚠]"
     RIGHT_PANEL_TITLE = "Tools & Workspace"
     RIGHT_PANEL_TOGGLE_TOOLTIP = "Toggle Tools & Workspace panel (F4)"
 
@@ -581,3 +606,110 @@ def about_html() -> str:
         "Enhanced with new features by Gemini.<br><br>"
         f"{copyright_text}"
     )
+
+OCR_SUMMARY_LABELS = ('OCR', 'Translator', 'Inpaint')
+
+
+class PinText:
+    TITLE = "Pinned tools"
+    MANAGE = "Manage pins"
+    PIN = "Pin to toolbar"
+    UNPIN = "Unpin from toolbar"
+    HINT = "Right-click a tool to pin it"
+    SEARCH = "Find a tool or panel…"
+    HELP = "Check the tools you use. Select a pinned tool to move it up or down."
+    EMPTY = "No matching tools"
+    UP = "Move up"
+    DOWN = "Move down"
+    CLEAR = "Unpin all"
+    APPLY = "Apply"
+    CANCEL = "Cancel"
+    PIN_PANEL = "Pin panel"
+    UNPIN_PANEL = "Unpin"
+    FIT_PAGE = "Fit page"
+    FIT_WIDTH = "Fit width"
+    ZOOM = "Zoom · Fit page or width"
+    GROUPS = ("Panels", "Canvas", "View")
+    SHORT = {"mode:hand": "Select", "mode:ocr-rect": "Direct OCR",
+             "mode:text": "Add text", "mode:brush": "Brush", "panel:rocket": "Full page"}
+    # Stable widget attributes identify commands even when their visible labels change.
+    TOOLS = {
+        "Chapter": (
+            ("load_folder_button", "Open folder", "folder"),
+            ("load_project_action", "Open project", "book"),
+            ("save_project_action", "Save project", "save"),
+            ("save_button", "Save image", "image"),
+            ("chapter_qc_button", "Chapter QC", "check"),
+            ("page_qc_button", "Complete page QC", "check"),
+            ("next_qc_button", "Next QC", "arrow-right"),
+            ("find_replace_action", "Find and replace", "search"),
+            ("curves_action", "Curves", "activity"),
+            ("detect_bubbles_action", "Detect bubbles", "scan"),
+            ("batch_save_action", "Batch save", "save"),
+            ("export_pdf_action", "Export PDF", "book"),
+            ("export_cbz_action", "Export CBZ", "book"),
+        ),
+        "Translation": (
+            ("ocr_lang_combo", "OCR engine", "scan"),
+            ("force_ai_ocr_checkbox", "Always use AI OCR", "sparkles"),
+            ("ocr_providers_button", "OCR providers", "settings"),
+            ("translate_combo", "Target language", "languages"),
+            ("full_mode_combo", "Detection mode", "scan"),
+            ("full_translator_combo", "Translator", "languages"),
+            ("full_scope_combo", "Page range", "list"),
+            ("full_inpaint_engine_combo", "Inpaint model", "eraser"),
+            ("auto_translate_page_btn", "Run Full-Page Translate", "rocket"),
+            ("ai_model_combo", "AI model", "cpu"),
+            ("style_combo", "Translation style", "message"),
+            ("layer_retranslate_btn", "Retranslate layer", "languages"),
+        ),
+        "Typeset": (
+            ("font_dropdown", "Font", "type"),
+            ("font_group_combo", "Font group", "list"),
+            ("font_size_spin", "Font size", "type"),
+            ("auto_font_size_checkbox", "Auto font size", "type"),
+            ("auto_font_checkbox", "Smart font", "sparkles"),
+            ("fit_font_size_button", "Fit text", "type"),
+            ("color_button", "Text color", "palette"),
+            ("outline_color_button", "Outline color", "palette"),
+            ("outline_width_spin", "Outline width", "type"),
+            ("line_spacing_input", "Line spacing", "list"),
+            ("char_spacing_input", "Letter spacing", "type"),
+            ("import_font_button", "Import font", "download"),
+            ("layer_advanced_edit_btn", "Advanced editor", "type"),
+            ("layer_duplicate_btn", "Duplicate layer", "copy"),
+        ),
+        "Cleanup": (
+            ("selection_mode_combo", "Selection mode", "scan"),
+            ("use_background_box_checkbox", "Background box", "image"),
+            ("constrain_text_checkbox", "Keep text inside", "type"),
+            ("create_bubble_checkbox", "White bubble", "message"),
+            ("inpaint_checkbox", "Use inpainting", "eraser"),
+            ("cleanup_inpaint_engine_combo", "Cleanup model", "eraser"),
+            ("inpaint_confirm_button", "Apply brush", "paintbrush"),
+            ("inpaint_clear_button", "Clear brush", "eraser"),
+        ),
+        "View": (
+            ("prev_button", "Previous page", "chevron-left"),
+            ("next_button", "Next page", "chevron-right"),
+            ("zoom_out_button", "Zoom out", "minus"),
+            ("zoom_in_button", "Zoom in", "plus"),
+            ("toggle_left_btn", "Page list", "folder"),
+            ("toggle_right_btn", "Tools panel", "layers"),
+            ("focus_mode_btn", "Focus mode", "focus"),
+            ("compare_mode_btn", "Compare", "eye"),
+            ("undo_button", "Undo", "undo"),
+            ("redo_button", "Redo", "redo"),
+        ),
+    }
+
+class ProjectStatusText:
+    EMPTY = "No project"
+    NEVER = "Not saved yet"
+    SAVING = "Saving…"
+    FAILED = "Save failed"
+    CURRENT = "Up to date"
+    DIRTY = "Unsaved changes"
+    LABEL = "Project · {state}"
+    TIME = "   |   Last saved {time}"
+    TIP = "{path}\nCtrl+S saves the project. Image exports are counted separately."

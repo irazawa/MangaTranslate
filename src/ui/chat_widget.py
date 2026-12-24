@@ -1145,7 +1145,7 @@ class AIChatWidgetContent(QWidget):
     def eventFilter(self, obj, event):
         from PyQt5.QtCore import QEvent
         from PyQt5.QtGui import QKeyEvent
-        if obj is self._input_box and event.type() == QEvent.KeyPress:
+        if event.type() == QEvent.KeyPress and obj is getattr(self, "_input_box", None):
             key = event.key()
             mods = event.modifiers()
             if key in (Qt.Key_Return, Qt.Key_Enter) and not (mods & Qt.ShiftModifier):

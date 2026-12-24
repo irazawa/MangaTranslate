@@ -1,4 +1,4 @@
-# Manga OCR & Typeset Tool v15.0.1
+# Manga OCR & Typeset Tool v15.1.6
 # ==============================
 # ?? Import modul bawaan Python
 # ==============================
@@ -105,6 +105,7 @@ from src.utils.helpers import *
 from src.utils.geometry import *
 from src.core.models import EnhancedResult
 from src.core.project_archive import (
+    is_typeset_output_file, page_export_saved, source_for_export,
     CLEANED_STATE_KEYS,
     IMAGE_STATE_KEYS,
     PRE_INPAINT_STATE_KEYS,
@@ -128,6 +129,7 @@ from src.core.chapter_terms import ChapterTerms
 from src.ui.texts import FullPageBatchText
 from src.core.prompts import (
     build_ocr_review_prompt,
+    indonesian_slang_rule,
     build_batch_page_translate_prompt,
     build_prompt_enhancements as core_build_prompt_enhancements,
     clean_ai_text_output,
@@ -846,6 +848,11 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
         except Exception as e:
             print(f"Error applying default settings: {e}")
         self._set_startup_status(StartupText.STATUS_LOADING_USAGE)
+        from src.ui.workspace_tools import WorkspaceController
+        self.workspace_controller = WorkspaceController(self)
+        from src.ui.project_status import ProjectStatus
+        self.project_status = ProjectStatus(self)
+        self.statusBar().addPermanentWidget(self.project_status)
         self.load_usage_data()
         # load any saved custom translation styles
         try:
@@ -1023,6 +1030,8 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
         self._clamp_main_window_to_screen()
 
     def _schedule_window_geometry_guard(self, rebalance=True):
+        if getattr(self, 'workspace_controller', None):
+            self.workspace_controller.sync_checks()
         QTimer.singleShot(0, lambda: self._run_window_geometry_guard(rebalance=rebalance))
         QTimer.singleShot(60, lambda: self._run_window_geometry_guard(rebalance=rebalance))
 
@@ -3469,7 +3478,7 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
             int(profile.get('translated_count', 0) or 0),
             int(getattr(self, 'translated_count', 0) or 0),
         )
-        profile['project_pages'] = len([f for f in getattr(self, 'image_files', []) if "_typeset" not in str(f).lower()])
+        profile['project_pages'] = len(getattr(self, 'image_files', []))
         profile['top_provider'] = top_provider
         profile['top_model'] = top_model
         profile['daily_requests'] = daily_requests
@@ -3657,11 +3666,11 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
         supported_formats = ('.png', '.jpg', '.jpeg', '.bmp', '.webp', '.pdf')
         def natural_sort_key(s):
             return [int(text) if text.isdigit() else text.lower() for text in re.split('([0-9]+)', s)]
-        dir_files = sorted(
-            [f for f in os.listdir(target_dir) if f.lower().endswith(supported_formats)],
-            key=natural_sort_key,
-        )
-        return [os.path.join(target_dir, fname) for fname in dir_files]
+        with os.scandir(target_dir) as entries:
+            sources = [entry.path for entry in entries
+                       if entry.name.lower().endswith(supported_formats)
+                       and not is_typeset_output_file(entry.name) and entry.is_file()]
+        return sorted(sources, key=lambda path: natural_sort_key(os.path.basename(path)))
 
     def update_file_list(self, preferred_path=None):
         if not self.project_dir:
@@ -3682,7 +3691,15 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
             self.statusBar().showMessage(f"Folder not found: {self.project_dir}", 5000)
             return
 
-        selection_target = preferred_path if preferred_path is not None else self.current_image_path
+        # Saving an export or project can wake the folder watcher without changing
+        # any page. Keep the current selection, scroll position and QC filter.
+        if (preferred_path is None and new_file_paths == self.image_files
+                and self.file_list_widget.count() == len(new_file_paths)
+                and self.current_image_path in new_file_paths and self.original_pixmap is not None):
+            self._refresh_file_list_statuses()
+            return
+        selection_target = source_for_export(
+            preferred_path if preferred_path is not None else self.current_image_path, new_file_paths)
         self.image_files = new_file_paths
 
         matched_index = None
@@ -3725,6 +3742,7 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
     def _get_page_qc_status(self, file_path: str) -> dict:
         """Compute translation, typeset, and export save QC status for one chapter page."""
         from src.ui.proofread_dialog import auto_qc_message
+        from src.core.qc_review import is_reviewed
         basename = os.path.basename(file_path) if file_path else ""
         key = self.get_current_data_key(path=file_path) if file_path else None
         all_data = getattr(self, "all_typeset_data", {}) or {}
@@ -3743,8 +3761,10 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
         areas = list(getattr(self, "typeset_areas", []) or []) if is_active else list(rec.get("areas", []) or [])
         total_areas = len(areas)
         translated_areas = 0
+        reviewed = 0
         qc_messages = []
         for index, area in enumerate(areas, 1):
+            reviewed += is_reviewed(area)
             warning = auto_qc_message(area)
             if warning:
                 qc_messages.append(f"#{index}  {warning}")
@@ -3753,17 +3773,8 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
                 translated_areas += 1
 
         has_inpaint = bool(record_has_cleaned_image(rec)) if rec else False
-        explicit_saved = rec.get("exported_saved", None)
-        is_saved = bool(explicit_saved) if explicit_saved is not None else False
-        if explicit_saved is None and file_path:
-            stem, _ = os.path.splitext(file_path)
-            if not stem.lower().endswith("_typeset"):
-                for ext in (".png", ".jpg", ".jpeg", ".webp"):
-                    if os.path.isfile(f"{stem}_typeset{ext}"):
-                        is_saved = True
-                        break
-
-        if is_saved and (translated_areas > 0 or has_inpaint):
+        is_saved = page_export_saved(file_path, rec, getattr(self, "current_pdf_page", -1))
+        if is_saved:
             status = "saved"
             dot_color = theme.COLORS["success"]
             badge_text = f"[Saved · {translated_areas}]" if translated_areas else "[Saved]"
@@ -3794,10 +3805,19 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
             badge = WorkspaceText.AUTO_QC_BADGE.format(count=len(qc_messages))
             badge_text = badge if status == "typeset" else f"{badge_text} {badge}"
             tooltip += "\n" + "\n".join(qc_messages)
+        if total_areas:
+            tooltip += "\n" + WorkspaceText.QC_DETAIL.format(done=reviewed, total=total_areas)
+            if reviewed == total_areas:
+                dot_color = theme.COLORS["success"]
+                badge_text = WorkspaceText.QC_BADGE_DONE + " " + badge_text
+            elif not qc_messages or reviewed:
+                badge_text = WorkspaceText.QC_BADGE_TODO.format(done=reviewed, total=total_areas) + " " + badge_text
         return {
             "status": status,
             "dot_color": dot_color,
             "badge_text": badge_text,
+            "has_qc": bool(qc_messages),
+            "reviewed": reviewed,
             "total_areas": total_areas,
             "translated_areas": translated_areas,
             "tooltip": tooltip,
@@ -3805,6 +3825,8 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
 
     def _refresh_file_list_statuses(self):
         """Refresh status dots, badges, and chapter progress summary in the left panel."""
+        if hasattr(self, 'project_status'):
+            self.project_status.schedule.emit()
         lst = getattr(self, "file_list_widget", None)
         if lst is None:
             return
@@ -3812,6 +3834,8 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
         saved_pages = 0
         typeset_pages = 0
         total_bubbles = 0
+        reviewable = done_pages = 0
+        pending_rows = []
 
         with QSignalBlocker(lst):
             count = min(lst.count(), len(files))
@@ -3826,7 +3850,15 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
                 item.setText(display_text)
                 item.setIcon(status_dot_icon(st["dot_color"], size=9))
                 item.setData(Qt.UserRole, fpath)
+                item.setData(Qt.UserRole + 1, (st["status"], st["has_qc"]))
+                item.setData(Qt.UserRole + 2, (st["reviewed"], st["total_areas"]))
                 item.setToolTip(st["tooltip"])
+                if st["total_areas"]:
+                    reviewable += 1
+                    if st["reviewed"] == st["total_areas"]:
+                        done_pages += 1
+                    else:
+                        pending_rows.append(row)
 
                 total_bubbles += st["total_areas"]
                 if st["status"] == "saved":
@@ -3835,6 +3867,27 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
                 elif st["status"] == "typeset":
                     typeset_pages += 1
 
+        if hasattr(self, 'page_qc_button'):
+            from src.core.qc_review import is_reviewed
+            active = bool(self.current_image_path and self.typeset_areas)
+            complete = active and all(is_reviewed(area) for area in self.typeset_areas)
+            self.qc_progress_label.setVisible(bool(files))
+            self.qc_progress_label.setText(WorkspaceText.QC_PROGRESS.format(
+                done=done_pages, total=reviewable, left=len(pending_rows)))
+            self.page_qc_button.setEnabled(active)
+            self.page_qc_button.setText(WorkspaceText.QC_REOPEN_PAGE if complete else WorkspaceText.QC_MARK_PAGE)
+            hint = WorkspaceText.QC_REOPEN_HINT if complete else WorkspaceText.QC_PAGE_HINT
+            shortcut = getattr(self, 'shortcut_sequences', {}).get('complete_page_qc')
+            if shortcut and not complete:
+                hint = f"{hint} ({shortcut})"
+            self.page_qc_button.setToolTip(hint if active else WorkspaceText.QC_NO_AREAS)
+            self.next_qc_button.setEnabled(any(row != lst.currentRow() for row in pending_rows))
+            controller = getattr(self, 'workspace_controller', None)
+            if controller:
+                action = controller.actions['page_qc_button']
+                action.setText(self.page_qc_button.text())
+                action.setIconText(self.page_qc_button.text())
+                action.setToolTip(self.page_qc_button.toolTip())
         lbl = getattr(self, "chapter_progress_label", None)
         if lbl is not None:
             if not files:
@@ -4021,6 +4074,8 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
             self.paint_mutex.unlock()
 
         self.zoom_label.setText(f" Zoom: {self.zoom_factor:.1f}x ")
+        if getattr(self, 'workspace_controller', None):
+            self.workspace_controller.update_zoom()
         scaled_size = pix_copy.size() * self.zoom_factor
         transform_mode = Qt.FastTransformation if getattr(self, 'is_transform_preview', False) else Qt.SmoothTransformation
         scaled_pixmap = pix_copy.scaled(scaled_size, Qt.KeepAspectRatio, transform_mode)
@@ -6547,6 +6602,8 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
         compare_button = getattr(self, 'inpaint_compare_button', None)
         if compare_button is not None:
             compare_button.setText("Show Clean" if checked else "Compare")
+        if getattr(self, 'workspace_controller', None):
+            self.workspace_controller.sync_checks()
 
     # ── Feature #1: Snapshot History Methods ────────────────────────────────────
 
@@ -6740,9 +6797,7 @@ class MangaOCRApp(FontMixin, BatchMixin, LayerMixin, InpaintMixin, SettingsMixin
                     pass
                 self.redraw_all_typeset_areas()
                 self.update_undo_redo_buttons_state()
-                # NOTE: Do NOT call _sync_typeset_controls_from_selection() here.
-                # Advanced Text Edit modifies only the area's text/segments.
-                # The typeset panel should keep whatever values the user set there.
+                self.set_selected_area(area)
                 self.statusBar().showMessage("Text updated", 2000)
         except Exception:
             traceback.print_exc()
@@ -8165,7 +8220,10 @@ class FullPageTranslateWorker(QThread):
                 # terjemahan dikerjakan model AI Translate via _translate_batch.
                 direct_translate = self.settings.get('full_translator', 'ai_translate') == 'ai_ocr'
 
-                translate_step = f"   - Translate the text into {target_lang}.\n" if direct_translate else ""
+                translate_step = (
+                    f"   - Translate the text into {target_lang}.{indonesian_slang_rule(target_lang)}\n"
+                    if direct_translate else ""
+                )
                 translation_key_doc = (
                     f'- "translation": the translated text in {target_lang}.\n' if direct_translate else ''
                 )

@@ -1,4 +1,4 @@
-# Manga OCR & Typeset Tool v14.9.9.3
+# Manga OCR & Typeset Tool v15.1.2
 # ============================================================
 # UnifiedHelpDialog — menggabungkan About, Project Stats,
 # Pricing Editor, dan Session Analytics dalam satu dialog tab.
@@ -18,6 +18,7 @@ from PyQt5.QtCore import Qt, QSize
 from PyQt5.QtGui import QColor, QFont, QBrush
 
 from src.core.app_info import APP_VERSION
+from src.core.project_archive import is_typeset_output_file
 from src.ui.icons import app_icon, icon_label, status_dot_pixmap
 from src.ui.notifications import notify_banner, notify_toast
 from src.ui.texts import DialogText
@@ -323,11 +324,13 @@ class UnifiedHelpDialog(QDialog):
         # Project stats
         if self.project_dir:
             self._section(vbox, "Project Statistics", "folder")
-            total_pages = len([f for f in self.image_files if "_typeset" not in f.lower()])
+            total_pages = len(self.image_files)
             pages_done = 0; total_areas = 0; areas_text = 0; total_words = 0
             model_cnt: dict[str, int] = {}
 
-            for data in self.all_typeset_data.values():
+            for key, data in self.all_typeset_data.items():
+                if is_typeset_output_file(key):
+                    continue
                 areas = data.get('areas', [])
                 if areas: pages_done += 1
                 for area in areas:

@@ -229,6 +229,7 @@ def default_settings() -> dict:
             "interval_ms": 300000
         },
         "appearance": {
+            "workspace_layout": "modern",
             "mode": "dark",
             "dark_theme": "codex",
             "light_theme": "daylight",
@@ -655,6 +656,7 @@ DEFAULT_SHORTCUTS = {
     'save_project': 'Ctrl+S',
     'load_project': 'Ctrl+O',
     'save_image': 'Ctrl+Shift+S',
+    'complete_page_qc': 'E',
     'undo': 'Ctrl+Z',
     'redo': 'Ctrl+Y',
     'emergency_close': 'MOUSE:double:Right',
@@ -667,6 +669,7 @@ SHORTCUT_DEFINITIONS = [
     ('save_project', "Save Project", "File"),
     ('save_image', "Save Typeset Image", "File"),
     ('load_project', "Load Project", "File"),
+    ('complete_page_qc', "Complete page QC", "Editing"),
     ('undo', "Undo Last Action", "Editing"),
     ('redo', "Redo Last Action", "Editing"),
     ('confirm_pen', "Confirm Pen Selection", "Selection Actions"),

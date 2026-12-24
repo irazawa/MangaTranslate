@@ -2,11 +2,35 @@
 
 Terjemahkan manga, manhwa, dan komik di Windows. Buka satu halaman atau satu chapter, baca dialog dengan OCR, hapus teks asli, lalu tata hasil terjemahan di dalam balon. Kamu bisa mengoreksi setiap area sebelum mengekspor komik.
 
-**Windows 10 / 11 (64-bit) · v15.0.1 · Python + Rust**
+**Windows 10 / 11 (64-bit) · v15.1.6 · Python + Rust**
 
-[**Unduh MangaTranslate Portable untuk Windows x64**](https://github.com/irazawa/MangaTranslate/releases/download/v15.0.1/MangaTranslate-Portable-15.0.1-win-x64.zip) · [Rilis terbaru](https://github.com/irazawa/MangaTranslate/releases/latest) · [Semua versi](https://github.com/irazawa/MangaTranslate/releases)
+Tekan **E** untuk menyelesaikan QC halaman aktif dan menyimpan progresnya. Tekan lagi tidak akan membuka ulang QC. Shortcut bisa diubah di **Settings → Shortcuts**.
 
-## Mulai pakai
+Status proyek di kanan bawah menampilkan waktu terakhir file `.manga_proj` tersimpan dan apakah ada perubahan yang belum disimpan. Gunakan **Ctrl+S** untuk menyimpan proyek. **Save Image** dan **Batch Save** menghitung ekspor yang berhasil meski halaman belum diedit.
+
+Mulai v15.1.2, daftar halaman dan progres chapter hanya menghitung berkas sumber. Hasil ekspor seperti `01_typeset.png` tetap tersimpan di folder tanpa menambah jumlah halaman.
+
+[**Unduh MangaTranslate Portable untuk Windows x64**](https://github.com/irazawa/MangaTranslate/releases/download/v15.1.6/MangaTranslate-Portable-15.1.6-win-x64.zip) · [Rilis terbaru](https://github.com/irazawa/MangaTranslate/releases/latest) · [Semua versi](https://github.com/irazawa/MangaTranslate/releases)
+
+## Ruang kerja di v15.1.0
+
+Pilih **Settings → Appearance → Workspace layout**. **Modern** menampilkan progres chapter, filter **All / QC / Pending**, ringkasan model aktif, dan navigasi ringkas. Klik persentase zoom untuk memilih **Fit page** atau **Fit width**. Pilih **Classic** untuk kembali ke tampilan lama.
+
+- Buka chapter, lalu klik kanan alat yang didukung dan pilih **Pin to toolbar**. Di Modern, **Pin panel** juga bisa menyematkan seluruh tab.
+- Buka **View → Manage pins** untuk mencari fitur, mencentang pilihan, dan mengurutkannya dengan **Move up / Move down**. Klik **Apply** untuk menyimpan.
+- Klik kanan pin untuk melepasnya. Preferensi pin yang kamu simpan berlaku di kedua tampilan.
+
+## Menyelesaikan QC di v15.1.1
+
+Di tampilan Modern, buka **QC → To do** untuk melihat halaman yang masih perlu diperiksa. **Alerts** hanya menampilkan peringatan otomatis yang belum ditinjau. **Done** menampilkan halaman yang semua balonnya sudah kamu periksa. Halaman tanpa balon tidak masuk hitungan QC.
+
+1. Setelah memeriksa semua balon di halaman aktif, klik **Complete page QC**. Klik **Next QC** untuk melompat ke halaman berikutnya yang belum selesai.
+2. Untuk memeriksa per balon, buka **Proofread / QC Chapter**. Klik **Pending** di kolom **Review** untuk menandainya **Done**. Jika kamu mengedit teks, klik **Apply All Changes** dahulu.
+3. Klik **Done** untuk membuka kembali satu balon atau **Reopen page QC** untuk seluruh halaman. Perubahan OCR, terjemahan, atau peringatan baru membuat balon tersebut perlu diperiksa lagi.
+
+Status QC disimpan dalam proyek `.manga_proj`. Mengekspor gambar tidak otomatis menyelesaikan QC.
+
+## Mulai pakai Portable v15.1.6
 
 1. Unduh **Portable** dari tautan di atas. Cukup satu ZIP untuk mulai.
 2. Klik kanan ZIP, pilih **Extract All**, lalu pilih lokasi pendek yang bisa kamu tulis, misalnya `D:\Komik`.
@@ -22,9 +46,9 @@ Python 3.11, PyQt5, dan Rust Core 0.4.0 sudah ada di dalam paket. Kamu tidak per
 
 | Unduhan | Isi |
 | --- | --- |
-| [Portable untuk Windows x64](https://github.com/irazawa/MangaTranslate/releases/download/v15.0.1/MangaTranslate-Portable-15.0.1-win-x64.zip) | Aplikasi, Manga OCR untuk teks Jepang, detektor termasuk RF-DETR, serta Big-LaMa dan MI-GAN untuk membersihkan gambar. |
-| [Model tambahan](https://github.com/irazawa/MangaTranslate/releases/download/v15.0.1/MangaTranslate-Models-15.0.1-win-x64.zip) | Pilihan tambahan untuk inpainting dengan LaMa Large, Manga Inpaintor, dan AOT. |
-| [SHA256SUMS.txt](https://github.com/irazawa/MangaTranslate/releases/download/v15.0.1/SHA256SUMS.txt) | Nilai SHA-256 untuk memeriksa kedua ZIP. |
+| [Portable untuk Windows x64](https://github.com/irazawa/MangaTranslate/releases/download/v15.1.6/MangaTranslate-Portable-15.1.6-win-x64.zip) | Aplikasi, Manga OCR untuk teks Jepang, detektor termasuk RF-DETR, serta Big-LaMa dan MI-GAN untuk membersihkan gambar. |
+| [Model tambahan](https://github.com/irazawa/MangaTranslate/releases/download/v15.1.6/MangaTranslate-Models-15.1.6-win-x64.zip) | Pilihan tambahan untuk inpainting dengan LaMa Large, Manga Inpaintor, dan AOT. |
+| [SHA256SUMS.txt](https://github.com/irazawa/MangaTranslate/releases/download/v15.1.6/SHA256SUMS.txt) | Nilai SHA-256 untuk memeriksa kedua ZIP. |
 
 Untuk memasang model tambahan, tutup aplikasi dan ekstrak ZIP kedua ke **lokasi yang sama** dengan ZIP pertama. Jika tadi kamu memilih `D:\Komik`, pilih lagi `D:\Komik` dan gabungkan foldernya. Pastikan model masuk ke `MangaTranslate\src\models\inpainting`.
 

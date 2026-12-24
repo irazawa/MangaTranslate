@@ -27,6 +27,7 @@ from PyQt5.QtWidgets import (
 )
 
 from src.core.app_info import APP_VERSION
+from src.core.project_archive import is_typeset_output_file
 from src.ui import theme
 from src.ui.dialogs import SettingsCenterDialog
 from src.ui.icons import app_icon, clear_icon_cache
@@ -723,10 +724,12 @@ class SettingsWorkspace(QWidget):
         project_dir = getattr(self.main_window, "project_dir", None)
         image_files = getattr(self.main_window, "image_files", []) or []
         all_data = getattr(self.main_window, "all_typeset_data", {}) or {}
-        page_count = len([f for f in image_files if "_typeset" not in str(f).lower()])
+        page_count = len(image_files)
         area_count = 0
         text_count = 0
-        for data in all_data.values():
+        for key, data in all_data.items():
+            if is_typeset_output_file(key):
+                continue
             areas = data.get("areas", []) if isinstance(data, dict) else []
             area_count += len(areas)
             for area in areas:

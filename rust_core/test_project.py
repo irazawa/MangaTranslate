@@ -367,7 +367,7 @@ def test_batch_save_worker_parallel_parity_error_and_cancel(qapp, tmp_path):
             Image.fromarray(arr, "RGB").save(p)
             paths.append(str(p))
             if idx == 2:
-                # Empty area page must be skipped cleanly
+                # A selected page with no overlays must still be exported.
                 td[str(p)] = {"areas": []}
             else:
                 area = TypesetArea(QRect(15, 20, 90, 40), f"Teks {idx}", QFont("Arial", 12), QColor("#000000"))
@@ -402,11 +402,14 @@ def test_batch_save_worker_parallel_parity_error_and_cancel(qapp, tmp_path):
         w_par.run()
 
         assert s_err == [] and p_err == []
-        assert [Path(x).name for x in s_saved] == ["p1.png", "p2.png", "p4.png", "p5.png"]
-        assert [Path(x).name for x in p_saved] == ["p1.png", "p2.png", "p4.png", "p5.png"]
-        for idx in (1, 2, 4, 5):
+        assert s_saved == s_paths
+        assert p_saved == p_paths
+        for idx in range(1, 6):
             assert (serial_dir / f"p{idx}_typeset{ext}").read_bytes() == (parallel_dir / f"p{idx}_typeset{ext}").read_bytes()
-        assert not (serial_dir / f"p3_typeset{ext}").exists()
+        if fmt == "PNG":
+            with Image.open(s_paths[2]) as original, Image.open(serial_dir / "p3_typeset.png") as exported:
+                assert original.size == exported.size
+                assert original.convert("RGB").tobytes() == exported.convert("RGB").tobytes()
         assert list(parallel_dir.glob("*.tmp")) == []
 
     # Per-file error isolation

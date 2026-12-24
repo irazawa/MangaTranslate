@@ -6,6 +6,7 @@ atribut yang dibuat di MangaOCRApp.__init__.
 """
 
 from src.ui.main_window_mixins._imports import *  # noqa: F401,F403
+from src.core.qc_review import is_reviewed, set_reviewed
 
 
 class HistoryMixin:
@@ -157,6 +158,35 @@ class HistoryMixin:
 
     def show_history_modal(self):
         self._show_result_modal('history', 'History (All Entries)')
+
+    def complete_page_qc(self):
+        settings = getattr(self, 'settings_workspace_widget', None)
+        if settings is not None and settings.isVisible():
+            return
+        if self.current_image_path and any(not is_reviewed(area) for area in self.typeset_areas):
+            self.toggle_page_qc()
+
+    def toggle_page_qc(self):
+        areas = self.typeset_areas
+        if not self.current_image_path or not areas:
+            return
+        done = not all(is_reviewed(area) for area in areas)
+        for area in areas:
+            set_reviewed(area, done)
+        self._update_typeset_record(self.get_current_data_key(), areas=areas)
+        self._refresh_file_list_statuses()
+        self.save_qc_progress()
+
+    def next_qc_page(self):
+        pages = self.file_list_widget
+        start = pages.currentRow()
+        for offset in range(1, pages.count() + 1):
+            row = (start + offset) % pages.count()
+            reviewed, total = pages.item(row).data(Qt.UserRole + 2) or (0, 0)
+            if row != start and reviewed < total:
+                pages.setCurrentRow(row)
+                pages.scrollToItem(pages.item(row))
+                return
 
     def open_chapter_proofread_dialog(self, modal: bool = True):
         """Open sequential chapter proofread & QC table for all pages and bubbles."""
@@ -312,6 +342,8 @@ class HistoryMixin:
         self.refresh_history_views()
 
     def refresh_history_views(self):
+        if hasattr(self, 'project_status'):
+            self.project_status.schedule.emit()
         if getattr(self, '_is_refreshing_history', False): return
         self._is_refreshing_history = True
         try:

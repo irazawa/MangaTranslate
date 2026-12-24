@@ -53,7 +53,7 @@ class ShortcutCaptureEdit(QWidget):
         layout.addWidget(self.capture_btn)
 
     def eventFilter(self, obj, event):
-        if obj is self.display and event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease):
+        if event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease) and obj is getattr(self, "display", None):
             # Start capture when the field itself is clicked.
             if not self._capturing:
                 self.start_capture()

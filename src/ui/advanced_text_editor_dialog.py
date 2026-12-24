@@ -18,6 +18,7 @@ from PyQt5.QtGui import (
     QPixmap,
     QTextBlockFormat,
     QTextCharFormat,
+    QTextFormat,
     QTextCursor,
 )
 from PyQt5.QtWidgets import (
@@ -251,6 +252,9 @@ class _LiveEffectPreviewWidget(QWidget):
 
 class AdvancedTextEditDialog(QDialog):
     """Tabbed rich-text and visual effects editor for a single TypesetArea."""
+
+    # Several font files can share a single Qt family.
+    FONT_DISPLAY_PROPERTY = QTextFormat.UserProperty + 1
 
     EFFECT_OPTIONS = [
         ("None", "none"),
@@ -1766,6 +1770,7 @@ class AdvancedTextEditDialog(QDialog):
             new_font.setUnderline(cursor_font.underline())
             fmt = QTextCharFormat()
             fmt.setFont(new_font)
+            fmt.setProperty(self.FONT_DISPLAY_PROPERTY, display_name)
             self._merge_char_format(fmt)
             self._update_font_preview(display_name)
         except Exception:
@@ -1878,7 +1883,9 @@ class AdvancedTextEditDialog(QDialog):
         current_font = fmt.font()
         if not current_font.family():
             current_font = self.area.get_font()
-        display = self.font_manager.display_name_for_font(current_font) if self.font_manager else None
+        display = fmt.property(self.FONT_DISPLAY_PROPERTY)
+        if not display and self.font_manager:
+            display = self.font_manager.display_name_for_font(current_font)
         display = display or current_font.family()
         if display:
             with QSignalBlocker(self.font_combo):
@@ -1924,6 +1931,9 @@ class AdvancedTextEditDialog(QDialog):
             fmt = QTextCharFormat()
             seg_font = self.area.segment_to_qfont(segment)
             fmt.setFont(seg_font)
+            font_info = segment.get("font")
+            if isinstance(font_info, dict) and font_info.get("displayName"):
+                fmt.setProperty(self.FONT_DISPLAY_PROPERTY, font_info["displayName"])
             fmt.setForeground(QBrush(self.area.segment_to_color(segment)))
             if segment.get("underline", seg_font.underline()):
                 fmt.setFontUnderline(True)
@@ -2238,7 +2248,7 @@ class AdvancedTextEditDialog(QDialog):
                             fg_color = fmt.foreground().color()
                             segments.append({
                                 "text": text,
-                                "font": TypesetArea.font_to_dict(font),
+                                "font": TypesetArea.font_to_dict(font, fmt.property(self.FONT_DISPLAY_PROPERTY)),
                                 "color": fg_color.name() if fg_color.isValid() else self.area.get_color().name(),
                                 "underline": fmt.fontUnderline(),
                             })

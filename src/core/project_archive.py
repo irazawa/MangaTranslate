@@ -1,4 +1,4 @@
-# Manga OCR & Typeset Tool v14.9.9.3
+# Manga OCR & Typeset Tool v15.1.3
 """Compact `.manga_proj` ZIP + sparse lossless WebP patch storage and helpers."""
 
 from __future__ import annotations
@@ -600,11 +600,39 @@ def _natural_sort_key(path: str) -> list[int | str]:
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"([0-9]+)", os.path.basename(path))]
 
 
+def is_typeset_output_file(path) -> bool:
+    """Recognize generated filenames, including PDF page keys, never parent folders."""
+    filename = os.path.basename(str(path or "").split(PDF_PAGE_SEPARATOR, 1)[0])
+    return os.path.splitext(filename)[0].casefold().endswith("_typeset")
+
+
+def page_export_saved(path, record, pdf_page=-1):
+    """Prefer the current session's export state, then look for a previous export."""
+    if not path or is_typeset_output_file(path):
+        return False
+    if record.get("exported_saved") is not None:
+        return bool(record["exported_saved"])
+    stem, ext = os.path.splitext(path)
+    if ext.lower() == ".pdf" and pdf_page >= 0:
+        stem += f"_page_{pdf_page + 1}"
+    return any(os.path.isfile(f"{stem}_typeset{suffix}")
+               for suffix in (".png", ".jpg", ".jpeg", ".webp"))
+
+
+def source_for_export(path, sources):
+    """Resolve an old project's selection even if the export format differs."""
+    if not is_typeset_output_file(path):
+        return path
+    stem = os.path.splitext(os.path.basename(path))[0][:-len("_typeset")].casefold()
+    return next((p for p in sources
+                 if os.path.splitext(os.path.basename(p))[0].casefold() == stem), path)
+
+
 def collect_typeset_export_files(image_files: list[str]) -> list[str]:
     """Collect naturally-sorted `_typeset.*` files matching source pages."""
     found: list[str] = []
     for file_path in image_files:
-        if "_typeset" in file_path.lower():
+        if is_typeset_output_file(file_path):
             continue
         path_part, _ = os.path.splitext(file_path)
         for suffix in TYPESET_EXPORT_SUFFIXES:

@@ -149,7 +149,7 @@ class NotificationCenter(QObject):
         return host
 
     def eventFilter(self, watched, event):
-        if watched is self.window and event.type() in (QEvent.Resize, QEvent.Show):
+        if event.type() in (QEvent.Resize, QEvent.Show) and watched is getattr(self, "window", None):
             QTimer.singleShot(0, self.reposition)
         return super().eventFilter(watched, event)
 

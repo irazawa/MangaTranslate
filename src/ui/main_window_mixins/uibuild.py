@@ -39,8 +39,12 @@ class UibuildMixin:
         export_cbz_action = QAction('Export Typeset to CBZ...', self)
         export_cbz_action.triggered.connect(self.export_to_cbz)
         file_menu.addAction(export_cbz_action)
+        self.batch_save_action = batch_save_action
+        self.export_pdf_action = export_pdf_action
+        self.export_cbz_action = export_cbz_action
 
         view_menu = menu_bar.addMenu('&View')
+        self.view_menu = view_menu
         toggle_theme_action = QAction('Toggle Light/Dark Mode', self); toggle_theme_action.triggered.connect(self.toggle_theme); view_menu.addAction(toggle_theme_action)
         view_menu.addSeparator()
         self.toggle_folder_action = QAction('Toggle Folder Panel', self)
@@ -77,6 +81,9 @@ class UibuildMixin:
         detect_bubbles_action.setToolTip("Run interactive manual bubble detection on the current page")
         detect_bubbles_action.triggered.connect(self.start_interactive_batch_detection)
         edit_menu.addAction(detect_bubbles_action)
+        self.curves_action = curves_action
+        self.find_replace_action = find_replace_action
+        self.detect_bubbles_action = detect_bubbles_action
 
         self.use_box_action = None
         settings_center_action = QAction('Settings', self)
@@ -120,12 +127,29 @@ class UibuildMixin:
         self.file_list_widget.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.file_list_widget.currentItemChanged.connect(self.on_file_selected)
         self.left_panel_layout.addWidget(self.file_list_widget)
+        self.qc_progress_label = QLabel()
+        self.qc_progress_label.setToolTip(WorkspaceText.QC_PROGRESS_HINT)
+        self.qc_progress_label.setWordWrap(True)
+        self.qc_progress_label.hide()
+        self.left_panel_layout.addWidget(self.qc_progress_label)
+        qc_actions = QHBoxLayout()
+        self.page_qc_button = QPushButton(WorkspaceText.QC_MARK_PAGE)
+        self.page_qc_button.clicked.connect(self.toggle_page_qc)
+        self.next_qc_button = QPushButton(WorkspaceText.QC_NEXT)
+        self.next_qc_button.clicked.connect(self.next_qc_page)
+        self.next_qc_button.setToolTip(WorkspaceText.QC_NEXT_HINT)
+        for btn in (self.page_qc_button, self.next_qc_button):
+            btn.setEnabled(False)
+            btn.setStyleSheet("QPushButton { padding: 7px 4px; font-size: 9pt; }")
+            qc_actions.addWidget(btn)
+        self.left_panel_layout.addLayout(qc_actions)
         self.chapter_qc_button = QPushButton("Proofread / QC Chapter")
         self.chapter_qc_button.setIcon(app_icon("check", theme.COLORS["accent"], 14))
         self.chapter_qc_button.setToolTip("Review and edit all OCR & translated bubbles across the entire chapter sequentially (Ctrl+Shift+P).")
         self.chapter_qc_button.clicked.connect(self.open_chapter_proofread_dialog)
         self.left_panel_layout.addWidget(self.chapter_qc_button)
         load_folder_button = QPushButton("Load Folder")
+        self.load_folder_button = load_folder_button
         load_folder_button.clicked.connect(self.load_folder)
         self.left_panel_layout.addWidget(load_folder_button)
         self.splitter.addWidget(self.left_panel_widget)
@@ -167,8 +191,12 @@ class UibuildMixin:
         center_layout.addWidget(self.center_stack)
 
         # Navigation and Zoom Controls
-        self.nav_zoom_widget = QWidget()
-        nav_zoom_layout = QHBoxLayout(self.nav_zoom_widget)
+        self.nav_zoom_widget = QStackedWidget()
+        classic_nav = QWidget()
+        classic_nav.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.nav_zoom_widget.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.nav_zoom_widget.addWidget(classic_nav)
+        nav_zoom_layout = QHBoxLayout(classic_nav)
         nav_zoom_layout.setContentsMargins(10, 5, 10, 5)
         
         # Premium toggle Folder btn
@@ -269,6 +297,7 @@ class UibuildMixin:
 
         # ── Header bar ──────────────────────────────────────────────────────────
         header_bar = QWidget()
+        self.workspace_header = header_bar
         header_bar.setObjectName("rp-header-bar")
         header_bar.setFixedHeight(46)
         header_h = QHBoxLayout(header_bar)
@@ -420,6 +449,8 @@ class UibuildMixin:
                 pass
             self.right_stack.addWidget(page)
             _make_sidebar_btn(marker, short_label, tip, page_idx)
+            if marker == 'rocket':
+                self.open_full_button.clicked.connect(lambda checked, idx=page_idx: self._on_sidebar_nav(idx))
             page_idx += 1
 
         sidebar_v.addStretch()
@@ -1655,6 +1686,7 @@ class UibuildMixin:
             'undo': self.undo_last_action,
             'redo': self.redo_last_action,
             'save_image': self.save_image,
+            'complete_page_qc': self.complete_page_qc,
             'confirm_pen': self.confirm_pen_via_shortcut,
             'next': self.on_next_clicked,
             'prev': self.load_prev_image,

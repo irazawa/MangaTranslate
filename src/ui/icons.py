@@ -37,6 +37,10 @@ _PATHS: dict[str, str] = {
     ),
     "check": '<polyline points="20 6 9 17 4 12"/>',
     "chevron-down": '<polyline points="6 9 12 15 18 9"/>',
+    "chevron-left": '<polyline points="15 6 9 12 15 18"/>',
+    "chevron-right": '<polyline points="9 6 15 12 9 18"/>',
+    "focus": '<path d="M8 3H3v5m13-5h5v5M3 16v5h5m8 0h5v-5"/>',
+    "pin": '<path d="M15 3l6 6-3 1-5 5v4l-8-8h4l5-5zM9 15l-6 6"/>',
     "chevron-up": '<polyline points="18 15 12 9 6 15"/>',
     "clock": '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/>',
     "copy": (

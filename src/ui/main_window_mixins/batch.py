@@ -305,7 +305,7 @@ class BatchMixin:
         self._batch_save_saved_count += 1
         try:
             key = self.get_current_data_key(path=file_path)
-            rec = self.all_typeset_data.get(key) if key else None
+            rec = self.all_typeset_data.setdefault(key, {"areas": [], "redo": []}) if key else None
             if isinstance(rec, dict):
                 rec['exported_saved'] = True
         except Exception:

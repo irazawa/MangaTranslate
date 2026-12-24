@@ -1,0 +1,12 @@
+"""Labels for chapter review progress."""
+
+HEADER = "Review"
+PENDING = "Pending"
+DONE = "Done"
+FILTER_PENDING = "Review pending"
+FILTER_DONE = "Review done"
+COMPLETE = "Mark this bubble as reviewed"
+REOPEN = "Reopen this bubble for review"
+APPLY_FIRST = "Apply your text edits before marking this bubble."
+STALE = "Bubble changed. Copy any unsaved edits, then reload before reviewing."
+PROGRESS = "{done}/{total} reviewed · {pending} pending"
