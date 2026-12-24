@@ -46,11 +46,13 @@ Python 3.11, PyQt5, dan Rust Core 0.4.0 sudah ada di dalam paket. Kamu tidak per
 
 | Unduhan | Isi |
 | --- | --- |
-| [Portable untuk Windows x64](https://github.com/irazawa/MangaTranslate/releases/download/v15.1.6/MangaTranslate-Portable-15.1.6-win-x64.zip) | Aplikasi, Manga OCR untuk teks Jepang, detektor termasuk RF-DETR, serta Big-LaMa dan MI-GAN untuk membersihkan gambar. |
-| [Model tambahan](https://github.com/irazawa/MangaTranslate/releases/download/v15.1.6/MangaTranslate-Models-15.1.6-win-x64.zip) | Pilihan tambahan untuk inpainting dengan LaMa Large, Manga Inpaintor, dan AOT. |
+| [Portable untuk Windows x64](https://github.com/irazawa/MangaTranslate/releases/download/v15.1.6/MangaTranslate-Portable-15.1.6-win-x64.zip) | Aplikasi beserta runtime Windows x64 tanpa model AI. |
+| [Model tambahan](https://github.com/irazawa/MangaTranslate/releases/download/v15.1.6/MangaTranslate-Models-15.1.6-win-x64.zip) | Paket opsional untuk instalasi manual inpainting dengan LaMa Large, Manga Inpaintor, dan AOT. |
 | [SHA256SUMS.txt](https://github.com/irazawa/MangaTranslate/releases/download/v15.1.6/SHA256SUMS.txt) | Nilai SHA-256 untuk memeriksa kedua ZIP. |
 
-Untuk memasang model tambahan, tutup aplikasi dan ekstrak ZIP kedua ke **lokasi yang sama** dengan ZIP pertama. Jika tadi kamu memilih `D:\Komik`, pilih lagi `D:\Komik` dan gabungkan foldernya. Pastikan model masuk ke `MangaTranslate\src\models\inpainting`.
+Portable tidak menyertakan model OCR, deteksi, atau inpainting. Untuk memasang model pembersih, buka **Settings → Cleanup & Inpaint** dan klik **Unduh Model** pada model yang kamu pilih. Siapkan koneksi internet saat pertama kali menggunakan Manga OCR atau detektor yang belum terpasang.
+
+Jika memilih paket model opsional, tutup aplikasi dan ekstrak ZIP kedua ke **lokasi yang sama** dengan ZIP pertama. Jika tadi kamu memilih `D:\Komik`, pilih lagi `D:\Komik` dan gabungkan foldernya. Pastikan model masuk ke `MangaTranslate\src\models\inpainting`.
 
 ## Terjemahkan halaman pertama
 
